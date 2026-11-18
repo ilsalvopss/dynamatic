@@ -260,7 +260,7 @@ $DYNAMATIC_OPT_BIN \
   --allow-unregistered-dialect \
   "$F_CF" \
   --drop-unlisted-functions="function-names=$KERNEL_NAME" \
-  --func-set-arg-names="source=$F_C_SOURCE" \
+  --func-set-arg-names="source=$F_C_SOURCE include-dir=$DYNAMATIC_DIR/include" \
   --flatten-memref-row-major \
   --canonicalize \
   --arith-reduce-strength="max-adder-depth-mul=3" \
