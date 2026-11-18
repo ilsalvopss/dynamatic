@@ -89,15 +89,22 @@ def FuncMaximizeSSA : Pass<"func-maximize-ssa", "::mlir::func::FuncOp"> {
 }
 
 def FuncSetArgNames : DynamaticPass<"func-set-arg-names"> {
-  let summary = "Replace function argument names with original ones from C";
+  let summary = "Set C argument names and secret input metadata";
   let description = [{
     The pass uses clang's C API to parse the original source code and replaces
     the default argument names given by Polygeist to all function arguments with
-    the actual ones used in the source code.
+    the actual ones used in the source definitions. Write HWSEC_SECRET from
+    dynamatic/Security.h on scalar parameters in those definitions.
+    During this parse only, DYNAMATIC_SECURITY_METADATA is defined to expose
+    annotate("hwsec.secret").
+    Secret parameter indices are stored as the function attribute
+    hwsec.secret_args.
   }];
   let options =
     [Option<"source", "source", "std::string", "",
-            "Path to source C file from which the IR was generated.">];
+            "Path to source C file from which the IR was generated.">,
+     Option<"includeDir", "include-dir", "std::string", "",
+            "Path containing the dynamatic/Security.h source header.">];
 }
 
 //===----------------------------------------------------------------------===//

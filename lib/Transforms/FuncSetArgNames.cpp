@@ -6,7 +6,8 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// This file implements the --func-set-arg-names pass.
+// This file implements the --func-set-arg-names pass. It also transfers
+// source-level security annotations to function attributes.
 //
 //===----------------------------------------------------------------------===//
 
@@ -14,6 +15,7 @@
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/MLIRContext.h"
 #include "clang-c/Index.h"
 
@@ -29,7 +31,14 @@ using namespace mlir;
 using namespace dynamatic;
 
 using FuncArgs = SmallVector<std::string>;
-using FuncData = llvm::StringMap<FuncArgs>;
+using FuncSecretArgs = SmallVector<unsigned>;
+
+struct FuncInfo {
+  FuncArgs argNames;
+  FuncSecretArgs secretArgsIndices;
+};
+
+using FuncData = llvm::StringMap<FuncInfo>;
 
 /// Returns the cursor's spelling as a C++ string.
 static std::string getCursorSpelling(CXCursor cursor) {
@@ -40,37 +49,60 @@ static std::string getCursorSpelling(CXCursor cursor) {
   return result;
 }
 
-/// Visits all parameter declarations at the cursor's level and saves their
-/// respective name. CXClientData is expected to te a `FuncArgs*`.
-static CXChildVisitResult visitParamDecl(CXCursor cursor, CXCursor parent,
-                                         CXClientData argsPtr) {
-  CXCursorKind cursorKind = clang_getCursorKind(cursor);
-  if (cursorKind == CXCursor_ParmDecl) {
-    FuncArgs *args = reinterpret_cast<FuncArgs *>(argsPtr);
-    args->push_back(getCursorSpelling(cursor));
-  }
+/// Checks whether a parameter has the hwsec secret annotation.
+static CXChildVisitResult visitParamAttr(CXCursor cursor, CXCursor _,
+                                        CXClientData secretPtr) {
+  if (clang_getCursorKind(cursor) == CXCursor_AnnotateAttr &&
+      getCursorSpelling(cursor) == "hwsec.secret")
+    *static_cast<bool *>(secretPtr) = true;
+
   return CXChildVisit_Continue;
 }
 
-/// Visits all function declarations at the cursor's level; for each, visits all
-/// their parameter declarations one level below in the AST. CXClientData is
-/// expected to te a `FuncData*`.
+/// Records parameter names and secret indices in a FuncInfo.
+/// CXClientData is expected to be a `FuncInfo*`.
+static CXChildVisitResult visitParamDecl(CXCursor cursor, CXCursor parent,
+                                         CXClientData infoPtr) {
+  CXCursorKind cursorKind = clang_getCursorKind(cursor);
+  if (cursorKind != CXCursor_ParmDecl)
+    return CXChildVisit_Continue;
+
+  auto *info = static_cast<FuncInfo *>(infoPtr);
+  const unsigned index = info->argNames.size();
+  info->argNames.push_back(getCursorSpelling(cursor));
+
+  // Check if the parameter has the secret attribute
+  bool secret = false;
+  clang_visitChildren(cursor, visitParamAttr, &secret);
+  if (secret)
+    info->secretArgsIndices.push_back(index);
+
+  return CXChildVisit_Continue;
+}
+
+/// Reads each function definition once. Write annotations on its parameters.
 static CXChildVisitResult visitFuncDecl(CXCursor cursor, CXCursor parent,
                                         CXClientData dataPtr) {
   CXCursorKind cursorKind = clang_getCursorKind(cursor);
-  if (cursorKind == CXCursor_FunctionDecl) {
-    FuncData *data = reinterpret_cast<FuncData *>(dataPtr);
-    FuncArgs &args = (*data)[getCursorSpelling(cursor)];
-    if (args.empty())
-      clang_visitChildren(cursor, visitParamDecl, &args);
-  }
+  if (cursorKind != CXCursor_FunctionDecl)
+    return CXChildVisit_Continue;
+
+  auto *data = static_cast<FuncData *>(dataPtr);
+  FuncInfo &info = (*data)[getCursorSpelling(cursor)];
+
+  if (!info.argNames.empty() && !clang_isCursorDefinition(cursor))
+    return CXChildVisit_Continue;
+
+  info = {};
+  clang_visitChildren(cursor, visitParamDecl, &info);
+
   return CXChildVisit_Continue;
 }
 
 namespace {
 
-/// Simple pass driver that replaces the functions argument names of each
-/// Handshake-level function in the IR.
+/// Pass driver that transfers C parameter names and secret indices
+/// to func.func attributes.
 struct FuncSetArgNamesPass
     : public dynamatic::impl::FuncSetArgNamesBase<FuncSetArgNamesPass> {
 
@@ -79,12 +111,38 @@ struct FuncSetArgNamesPass
   void runDynamaticPass() override {
     // Open the source file with clang
     CXIndex index = clang_createIndex(0, 0);
+    const std::string includeArg = "-I" + includeDir;
+    SmallVector<const char *> parseArgs = {"-DDYNAMATIC_SECURITY_METADATA"};
+    if (!includeDir.empty())
+      parseArgs.push_back(includeArg.c_str());
+
     CXTranslationUnit unit = clang_parseTranslationUnit(
-        index, source.c_str(), nullptr, 0, nullptr, 0, CXTranslationUnit_None);
+        index, source.c_str(), parseArgs.data(),
+        static_cast<int>(parseArgs.size()), nullptr, 0, CXTranslationUnit_None);
     if (unit == nullptr) {
       llvm::errs() << "Unable to parse translation unit\n";
       return signalPassFailure();
     }
+
+    // libclang can return an incomplete AST after a parse error. Do not use it
+    // to decide that a parameter has no secret annotation.
+    for (unsigned i = 0, e = clang_getNumDiagnostics(unit); i < e; ++i) {
+      CXDiagnostic diagnostic = clang_getDiagnostic(unit, i);
+
+      if (clang_getDiagnosticSeverity(diagnostic) >= CXDiagnostic_Error) {
+        const CXString message = clang_getDiagnosticSpelling(diagnostic);
+        getOperation().emitError()
+            << "Failed to parse C source: " << clang_getCString(message);
+        clang_disposeString(message);
+        clang_disposeDiagnostic(diagnostic);
+        clang_disposeTranslationUnit(unit);
+        clang_disposeIndex(index);
+        return signalPassFailure();
+      }
+
+      clang_disposeDiagnostic(diagnostic);
+    }
+
     CXCursor cursor = clang_getTranslationUnitCursor(unit);
 
     // Visit all functions in the C source and store the name of their arguments
@@ -102,14 +160,40 @@ struct FuncSetArgNamesPass
     for (auto funcOp : modOp.getOps<func::FuncOp>()) {
       StringRef funcName = funcOp.getName();
       if (auto funcData = data.find(funcName); funcData != data.end()) {
+        const auto &[argNames, secretArgsIndices]
+          = funcData->second;
+
+        if (argNames.size() != funcOp.getNumArguments()) {
+          funcOp.emitError("C parameter count does not match MLIR argument count");
+          return signalPassFailure();
+        }
+
         SmallVector<Attribute> args;
-        llvm::transform(
-            funcData->second, std::back_inserter(args), [&](StringRef argName) {
+        llvm::transform(argNames, std::back_inserter(args),
+          [&](StringRef argName) {
               auto argNameAttr = StringAttr::get(ctx, argName);
               auto namedArgNameAttr = NamedAttribute(nameAttrName, argNameAttr);
               return DictionaryAttr::get(ctx, {namedArgNameAttr});
             });
+
         funcOp.setArgAttrsAttr(ArrayAttr::get(&getContext(), args));
+
+        SmallVector<Attribute> secretArgs;
+        for (unsigned idx : secretArgsIndices) {
+          if (!isa<IntegerType, FloatType>(funcOp.getArgument(idx).getType())) {
+            funcOp.emitError()
+                << "hwsec.secret requires a scalar numeric parameter (parameter #"
+                << idx << ")";
+            return signalPassFailure();
+          }
+          secretArgs.push_back(
+              IntegerAttr::get(IntegerType::get(ctx, 64), idx));
+        }
+
+        if (secretArgs.empty())
+          funcOp->removeAttr("hwsec.secret_args");
+        else
+          funcOp->setAttr("hwsec.secret_args", ArrayAttr::get(ctx, secretArgs));
       } else {
         funcOp->emitError()
             << "Failed to find function in C source (" << source << ")";

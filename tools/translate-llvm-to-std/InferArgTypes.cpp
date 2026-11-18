@@ -10,6 +10,7 @@
 #include "clang-c/Index.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/raw_ostream.h"
+#include <iterator>
 #include <optional>
 #include <regex>
 
@@ -263,7 +264,8 @@ FuncNameToCFuncArgsMap inferArgTypes(const std::string &source,
 
   CXIndex index = clang_createIndex(0, 0);
   CXTranslationUnit unit = clang_parseTranslationUnit(
-      index, source.c_str(), args, 0, nullptr, 0, CXTranslationUnit_None);
+      index, source.c_str(), args, static_cast<int>(std::size(args)), nullptr, 0,
+      CXTranslationUnit_None);
   if (unit == nullptr) {
     llvm::errs() << "Unable to parse translation unit\n";
   }
