@@ -93,12 +93,13 @@ def FuncSetArgNames : DynamaticPass<"func-set-arg-names"> {
   let description = [{
     The pass uses clang's C API to parse the original source code and replaces
     the default argument names given by Polygeist to all function arguments with
-    the actual ones used in the source definitions. Write HWSEC_SECRET from
-    dynamatic/Security.h on scalar parameters in those definitions.
+    the ones from the first C declaration of each function. HWSEC_SECRET from
+    dynamatic/Security.h may appear on scalar parameters in any declaration.
     During this parse only, DYNAMATIC_SECURITY_METADATA is defined to expose
     annotate("hwsec.secret").
-    Secret parameter indices are stored as the function attribute
-    hwsec.secret_args.
+    Secret parameter indices are combined across declarations and stored as
+    the function attribute hwsec.secret_args. Different secret annotations
+    produce a warning; different parameter counts cause the pass to fail.
   }];
   let options =
     [Option<"source", "source", "std::string", "",

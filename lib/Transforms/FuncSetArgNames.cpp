@@ -18,6 +18,9 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/MLIRContext.h"
 #include "clang-c/Index.h"
+#include "llvm/ADT/STLExtras.h"
+
+#include <utility>
 
 // [START Boilerplate code for the MLIR pass]
 #include "dynamatic/Transforms/Passes.h" // IWYU pragma: keep
@@ -39,6 +42,7 @@ struct FuncInfo {
 };
 
 using FuncData = llvm::StringMap<FuncInfo>;
+using FuncVisitorData = std::pair<FuncData &, ModuleOp>;
 
 /// Returns the cursor's spelling as a C++ string.
 static std::string getCursorSpelling(CXCursor cursor) {
@@ -80,21 +84,44 @@ static CXChildVisitResult visitParamDecl(CXCursor cursor, CXCursor parent,
   return CXChildVisit_Continue;
 }
 
-/// Reads each function definition once. Write annotations on its parameters.
+/// Keeps names from the first declaration and combines secret input indices.
 static CXChildVisitResult visitFuncDecl(CXCursor cursor, CXCursor parent,
                                         CXClientData dataPtr) {
   CXCursorKind cursorKind = clang_getCursorKind(cursor);
   if (cursorKind != CXCursor_FunctionDecl)
     return CXChildVisit_Continue;
 
-  auto *data = static_cast<FuncData *>(dataPtr);
-  FuncInfo &info = (*data)[getCursorSpelling(cursor)];
+  auto &[data, module] = *static_cast<FuncVisitorData *>(dataPtr);
+  const std::string funcName = getCursorSpelling(cursor);
+  FuncInfo parsed;
+  clang_visitChildren(cursor, visitParamDecl, &parsed);
 
-  if (!info.argNames.empty() && !clang_isCursorDefinition(cursor))
+  auto [it, inserted] = data.try_emplace(funcName, std::move(parsed));
+  if (inserted) // First occurrance of this function, nothing to merge or check
     return CXChildVisit_Continue;
 
-  info = {};
-  clang_visitChildren(cursor, visitParamDecl, &info);
+  auto &[argNames, secretArgsIndices] = it->second;
+
+  if (argNames.size() != parsed.argNames.size()) {
+    module.emitError() << "C parameter count differs between declarations of '"
+                       << funcName << "' (" << argNames.size() << " vs "
+                       << parsed.argNames.size() << ")";
+
+    return CXChildVisit_Break;
+  }
+
+  if (secretArgsIndices != parsed.secretArgsIndices) {
+    module.emitWarning()
+        << "secret parameter annotations differ between declarations of '"
+        << funcName << "'; merging secret input indices";
+
+    for (unsigned idx : parsed.secretArgsIndices) {
+      if (!llvm::is_contained(secretArgsIndices, idx))
+        secretArgsIndices.push_back(idx);
+    }
+
+    llvm::sort(secretArgsIndices);
+  }
 
   return CXChildVisit_Continue;
 }
@@ -147,11 +174,14 @@ struct FuncSetArgNamesPass
 
     // Visit all functions in the C source and store the name of their arguments
     FuncData data;
-    clang_visitChildren(cursor, visitFuncDecl, &data);
+    FuncVisitorData visitorData{data, getOperation()};
+    const bool stopped = clang_visitChildren(cursor, visitFuncDecl, &visitorData);
 
     // Free all clang resources
     clang_disposeTranslationUnit(unit);
     clang_disposeIndex(index);
+    if (stopped)
+      return signalPassFailure();
 
     // Set argument names on func-level functions in the IR
     mlir::ModuleOp modOp = getOperation();
