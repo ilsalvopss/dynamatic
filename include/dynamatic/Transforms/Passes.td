@@ -139,6 +139,17 @@ def HandshakeCanonicalize : DynamaticPass<"handshake-canonicalize"> {
   }];
 }
 
+def HandshakeCheckSecurity
+    : Pass<"handshake-check-security", "::mlir::ModuleOp"> {
+  let summary = "Warns about secret-dependent Handshake branch conditions.";
+  let description = [{
+    Traces data dependencies from inputs listed in hwsec.secret_args to
+    handshake.cond_br conditions. The initial rules cover arithmetic, forks,
+    buffers, and branch payloads. Token availability and merge and mux
+    operations are outside this analysis.
+  }];
+}
+
 def HandshakeHoistExtInstances : DynamaticPass<"handshake-hoist-ext-instances"> {
   let summary = "Hoist external function instances into top-level IO.";
   let description = [{

@@ -7,6 +7,7 @@ add_dynamatic_library(DynamaticTransforms
   FuncSetArgNames.cpp
   ConsumeProducerOutputAttrMarker.cpp
   HandshakeCanonicalize.cpp
+  HandshakeCheckSecurity.cpp
   HandshakeDeactivateMemDependencies.cpp
   HandshakeHoistExtInstances.cpp
   HandshakeMaterialize.cpp
