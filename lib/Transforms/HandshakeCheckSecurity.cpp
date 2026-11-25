@@ -24,9 +24,8 @@ namespace dynamatic {
 using namespace mlir;
 using namespace dynamatic;
 
-/// Returns the results whose carried data may depend on this operand. This
-/// first version tracks payload values. It does not track token availability.
-static ValueRange getDependentResults(const OpOperand &use) {
+/// Returns the results whose payload may depend on this operand's payload.
+static ValueRange getPayloadDependentResults(const OpOperand &use) {
   Operation *op = use.getOwner();
 
   if (auto branch = dyn_cast<handshake::ConditionalBranchOp>(op)) {
@@ -42,7 +41,8 @@ static ValueRange getDependentResults(const OpOperand &use) {
   }
 
   if (auto mux = dyn_cast<handshake::MuxOp>(op)) {
-    // With one candidate, the selector cannot change the carried value.
+    // Every candidate can supply the payload. The selector can change which
+    // payload is chosen only when there are multiple candidates.
     if (&use == &mux.getSelectOperandMutable()[0] &&
         mux.getDataOperands().size() == 1)
       return {};
@@ -50,16 +50,20 @@ static ValueRange getDependentResults(const OpOperand &use) {
     return mux->getResults();
   }
 
+  // Forks, branches, and buffers forward the payload. Init forwards inputs
+  // after its reset token, and ndwire preserves the payload across stalls.
+  if (isa<handshake::ForkOp, handshake::LazyForkOp, handshake::BranchOp,
+          handshake::BufferOp, handshake::InitOp, handshake::NDWireOp>(op))
+    return op->getResults();
+
   // A constant's ctrl decides when the token appears. The data is.. constant.
   // Look at HandshakeArithOps.td
   if (isa<handshake::ConstantOp>(op))
     return {};
 
-  // These routing ops copy their input data. For arithmetic (including
-  // comparisons, casts, and select), conservatively track every operand as a
-  // possible influence on the result, without evaluating the computation.
-  if (isa<handshake::ForkOp, handshake::LazyForkOp, handshake::BufferOp,
-          handshake::BranchOp, handshake::ArithOpInterface>(op))
+  // noti complements its input bits. For arithmetic, including comparisons,
+  // casts, and select, any operand may influence the result.
+  if (isa<handshake::NotIOp, handshake::ArithOpInterface>(op))
     return op->getResults();
 
   // Stop at unsupported operations, such as merges. An empty result here is
@@ -78,13 +82,13 @@ static LogicalResult checkFunction(handshake::FuncOp func) {
   if (!indices)
     return func.emitOpError("'hwsec.secret_args' must be an array");
 
-  // Map from a SSA value to the set of argument indices that may influence it
-  DenseMap<Value, SmallVector<unsigned>> sources;
+  // Maps each value to the secret arguments that may influence its payload.
+  DenseMap<Value, SmallVector<unsigned>> payloadSources;
   // Worklist of (value, source) pairs to propagate through the SSA graph
   SmallVector<std::pair<Value, unsigned>> worklist;
 
   auto enqueue = [&](Value value, unsigned index) {
-    auto &valueSources = sources[value];
+    auto &valueSources = payloadSources[value];
     if (llvm::is_contained(valueSources, index))
       return;
 
@@ -125,7 +129,7 @@ static LogicalResult checkFunction(handshake::FuncOp func) {
     for (OpOperand &use : value.getUses()) {
       // use is any operand of an operation that uses value as an input
 
-      for (const Value result : getDependentResults(use)) {
+      for (Value result : getPayloadDependentResults(use)) {
         // Only data channels carry payload values for this worklist.
         if (isa<handshake::ChannelType>(result.getType()))
           enqueue(result, index);
@@ -133,56 +137,31 @@ static LogicalResult checkFunction(handshake::FuncOp func) {
     }
   }
 
-  // Propagation done
-
-  // Obvious security violation: a secret input is used as a branch condition
-  for (auto branch : func.getOps<handshake::ConditionalBranchOp>()) {
-    auto found = sources.find(branch.getConditionOperand());
-    if (found == sources.end())
-      continue;
-
-    // Note that if the branch condition didn't depend on any secret inputs,
-    // it won't be in the sources map.
+  auto warnIfSecret = [&](Operation *op, Value value, StringRef role) {
+    const auto found = payloadSources.find(value);
+    if (found == payloadSources.end())
+      return;
 
     auto &secretIdxs = found->second;
     llvm::sort(secretIdxs);
 
-    auto warning = branch.emitWarning();
+    auto warning = op->emitWarning();
 
-    warning << "@" << func.getName()
-            << ": branch condition may depend on secret "
+    warning << "@" << func.getName() << ": " << role << " may depend on secret "
             << (secretIdxs.size() == 1 ? "input " : "inputs ");
-
     llvm::interleaveComma(secretIdxs, warning, [&](unsigned index) {
       warning << '#' << index << " ('" << func.getArgName(index).getValue()
               << "')";
     });
+  };
+
+  for (auto branch : func.getOps<handshake::ConditionalBranchOp>()) {
+    warnIfSecret(branch, branch.getConditionOperand(), "branch condition");
   }
 
-  // A secret input is used as a mux select
   for (auto mux : func.getOps<handshake::MuxOp>()) {
-    if (mux.getDataOperands().size() <= 1) {
-      // A mux with less than 2 data operands cannot disclose much
-      continue;
-    }
-
-    auto found = sources.find(mux.getSelectOperand());
-    if (found == sources.end())
-      continue;
-
-    auto &secretIdxs = found->second;
-    llvm::sort(secretIdxs);
-
-    auto warning = mux.emitWarning();
-
-    warning << "@" << func.getName()
-            << ": mux select may depend on secret "
-            << (secretIdxs.size() == 1 ? "input " : "inputs ");
-
-    llvm::interleaveComma(secretIdxs, warning, [&](unsigned index) {
-      warning << '#' << index << " ('" << func.getArgName(index).getValue()
-              << "')";
-    });
+    if (mux.getDataOperands().size() > 1)
+      warnIfSecret(mux, mux.getSelectOperand(), "mux select");
   }
 
   return success();

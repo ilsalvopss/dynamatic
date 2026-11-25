@@ -141,7 +141,7 @@ def HandshakeCanonicalize : DynamaticPass<"handshake-canonicalize"> {
 
 def HandshakeCheckSecurity
     : Pass<"handshake-check-security", "::mlir::ModuleOp"> {
-  let summary = "Warns about secret-dependent Handshake branch conditions.";
+  let summary = "Warns about secret-dependent Handshake branches and muxes.";
   let description = [{
     Traces data dependencies from inputs listed in hwsec.secret_args to
     handshake.cond_br conditions. The initial rules cover arithmetic, forks,
