@@ -41,6 +41,15 @@ static ValueRange getDependentResults(const OpOperand &use) {
     return {};
   }
 
+  if (auto mux = dyn_cast<handshake::MuxOp>(op)) {
+    // With one candidate, the selector cannot change the carried value.
+    if (&use == &mux.getSelectOperandMutable()[0] &&
+        mux.getDataOperands().size() == 1)
+      return {};
+
+    return mux->getResults();
+  }
+
   // A constant's ctrl decides when the token appears. The data is.. constant.
   // Look at HandshakeArithOps.td
   if (isa<handshake::ConstantOp>(op))
@@ -53,8 +62,8 @@ static ValueRange getDependentResults(const OpOperand &use) {
           handshake::BranchOp, handshake::ArithOpInterface>(op))
     return op->getResults();
 
-  // Stop at operations outside this first set of rules, including merges and
-  // muxes. An empty result here is not evidence of independence.
+  // Stop at unsupported operations, such as merges. An empty result here is
+  // not evidence of independence.
   return {};
 }
 
@@ -117,7 +126,9 @@ static LogicalResult checkFunction(handshake::FuncOp func) {
       // use is any operand of an operation that uses value as an input
 
       for (const Value result : getDependentResults(use)) {
-        enqueue(result, index);
+        // Only data channels carry payload values for this worklist.
+        if (isa<handshake::ChannelType>(result.getType()))
+          enqueue(result, index);
       }
     }
   }
@@ -147,7 +158,33 @@ static LogicalResult checkFunction(handshake::FuncOp func) {
               << "')";
     });
   }
-  
+
+  // A secret input is used as a mux select
+  for (auto mux : func.getOps<handshake::MuxOp>()) {
+    if (mux.getDataOperands().size() <= 1) {
+      // A mux with less than 2 data operands cannot disclose much
+      continue;
+    }
+
+    auto found = sources.find(mux.getSelectOperand());
+    if (found == sources.end())
+      continue;
+
+    auto &secretIdxs = found->second;
+    llvm::sort(secretIdxs);
+
+    auto warning = mux.emitWarning();
+
+    warning << "@" << func.getName()
+            << ": mux select may depend on secret "
+            << (secretIdxs.size() == 1 ? "input " : "inputs ");
+
+    llvm::interleaveComma(secretIdxs, warning, [&](unsigned index) {
+      warning << '#' << index << " ('" << func.getArgName(index).getValue()
+              << "')";
+    });
+  }
+
   return success();
 }
 
