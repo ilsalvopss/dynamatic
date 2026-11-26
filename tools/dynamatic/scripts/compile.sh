@@ -448,13 +448,17 @@ if [[ $USE_RIGIDIFICATION -ne 0 ]]; then
   bash "$RIGIDIFICATION_SH" "$DYNAMATIC_DIR" "$OUTPUT_DIR" "$KERNEL_NAME" "$F_HANDSHAKE_EXPORT" "$F_HANDSHAKE_RIGIDIFIED" "$USE_K_INDUCTION"
   exit_on_fail "Failed to rigidify" "Rigidification completed"
 
+  # security check and
   # handshake level -> hw level
-  "$DYNAMATIC_OPT_BIN" "$F_HANDSHAKE_RIGIDIFIED" $LOWER_TO_HW_PASS \
+  "$DYNAMATIC_OPT_BIN" "$F_HANDSHAKE_RIGIDIFIED" \
+    --handshake-check-security $LOWER_TO_HW_PASS \
     > "$F_HW"
   exit_on_fail "Failed to lower to HW" "Lowered to HW"
 else
+  # security check and
   # handshake level -> hw level
-  "$DYNAMATIC_OPT_BIN" "$F_HANDSHAKE_EXPORT" $LOWER_TO_HW_PASS \
+  "$DYNAMATIC_OPT_BIN" "$F_HANDSHAKE_EXPORT" \
+    --handshake-check-security $LOWER_TO_HW_PASS \
     > "$F_HW"
   exit_on_fail "Failed to lower to HW" "Lowered to HW"
 fi
