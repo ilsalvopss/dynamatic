@@ -138,6 +138,13 @@ static DependentResults getDependentResults(const OpOperand &operand,
   if (isa<handshake::ConstantOp>(op))
     return {};
 
+  // The select condition chooses both the payload and which candidate must
+  // arrive. Input availability is already handled by the common rule above.
+  if (auto select = dyn_cast<handshake::SelectOp>(op)) {
+    if (&operand == &select.getConditionMutable()[0])
+      return {results, results};
+  }
+
   // noti complements its input bits (and it's outside the ArithOpInterface).
   // For arithmetic, including comparisons, casts, and select,
   // any operand may influence the result.
@@ -255,6 +262,10 @@ static LogicalResult checkFunction(handshake::FuncOp func) {
   for (auto mux : func.getOps<handshake::MuxOp>()) {
     if (mux.getDataOperands().size() > 1)
       warnIfSecret(mux, mux.getSelectOperand(), "mux select");
+  }
+
+  for (auto select : func.getOps<handshake::SelectOp>()) {
+    warnIfSecret(select, select.getCondition(), "select condition");
   }
 
   return success();

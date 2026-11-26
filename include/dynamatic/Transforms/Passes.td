@@ -141,13 +141,13 @@ def HandshakeCanonicalize : DynamaticPass<"handshake-canonicalize"> {
 
 def HandshakeCheckSecurity
     : Pass<"handshake-check-security", "::mlir::ModuleOp"> {
-  let summary = "Warns about secret-dependent Handshake branches and muxes.";
+  let summary = "Warns about secret-dependent Handshake decisions.";
   let description = [{
-    Traces secret inputs listed in hwsec.secret_args to handshake.cond_br
-    conditions and multi-input handshake.mux selectors. Tracks payloads through
-    supported arithmetic and routing operations. Also follows token availability
-    through supported arithmetic, forwarding, selection, merging, and join
-    operations.
+    Traces secret inputs listed in hwsec.secret_args to handshake.cond_br and
+    handshake.select conditions and multi-input handshake.mux selectors.
+    Tracks payloads through supported arithmetic and routing operations. Also
+    follows token availability through supported arithmetic, forwarding,
+    selection, merging, and join operations.
   }];
 }
 
