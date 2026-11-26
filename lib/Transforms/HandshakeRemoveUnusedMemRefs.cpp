@@ -36,13 +36,42 @@ struct HandshakeRemoveUnusedMemRefsPass
     // Iterate through the arguments backwards, this ensures that the block
     // argument indices remain stable after deletion.
     auto argNames = to_vector(func.getArgNames().getValue());
+    auto secretAttr = func->getAttrOfType<ArrayAttr>("hwsec.secret_args");
+    auto secretArgs = to_vector(secretAttr ? secretAttr.getValue()
+                                         : ArrayRef<Attribute>());
     for (BlockArgument arg : llvm::reverse(func.getArguments())) {
       if (!arg.use_empty() || !isa<MemRefType>(arg.getType()))
         continue;
 
-      func.eraseArgument(arg.getArgNumber());
-      argNames.erase(argNames.begin() + arg.getArgNumber());
+      unsigned argIndex = arg.getArgNumber();
+
+      for (Attribute &entry : secretArgs) {
+        auto index = dyn_cast<IntegerAttr>(entry);
+
+        if (index && index.getType().isSignlessInteger(64)) {
+          // A removed memref shouldn't at all be in the secret_args array
+
+          if (index.getInt() == argIndex) {
+            func.emitOpError("'hwsec.secret_args' must refer to a data "
+                             "channel, got argument #") << argIndex;
+
+            signalPassFailure();
+            return;
+          }
+
+          // Erasing this slot shifts every later secret argument left.
+          if (index.getInt() > argIndex)
+            entry = IntegerAttr::get(index.getType(), index.getInt() - 1);
+        }
+      }
+
+      func.eraseArgument(argIndex);
+      argNames.erase(argNames.begin() + argIndex);
     }
+
+    if (secretAttr)
+      func->setAttr("hwsec.secret_args",
+                    ArrayAttr::get(&getContext(), secretArgs));
     // Update the argument names as well.
     func->setAttr("argNames", ArrayAttr::get(&getContext(), argNames));
   }
