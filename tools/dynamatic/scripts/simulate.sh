@@ -18,7 +18,9 @@ HDL_TYPE=$8
 TIMEOUT=$9
 
 # Generated directories/files
-SIM_DIR="$(realpath "$OUTPUT_DIR/sim")"
+# Resolve the existing parent; macOS realpath requires its target to exist.
+SIM_DIR="$(realpath "$OUTPUT_DIR")/sim"
+exit_on_fail "Failed to resolve simulation output directory."
 C_SRC_DIR="$SIM_DIR/C_SRC"
 C_OUT_DIR="$SIM_DIR/C_OUT"
 COSIM_HDL_SRC_DIR="$SIM_DIR/HDL_SRC"
@@ -29,9 +31,13 @@ IO_GEN_BIN="$SIM_DIR/C_SRC/$KERNEL_NAME-io-gen"
 
 # Shortcuts
 HDL_DIR="$OUTPUT_DIR/hdl"
-CLANGXX_BIN="$DYNAMATIC_DIR/bin/clang++"
+CLANGXX_CMD=("$DYNAMATIC_DIR/bin/clang++")
 HLS_VERIFIER_BIN="$DYNAMATIC_DIR/bin/hls-verifier"
 RESOURCE_DIR="$DYNAMATIC_DIR/tools/hls-verifier/resources"
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  CLANGXX_CMD=(xcrun --sdk macosx clang++)
+fi
 
 # ============================================================================ #
 # Simulation flow
@@ -39,10 +45,12 @@ RESOURCE_DIR="$DYNAMATIC_DIR/tools/hls-verifier/resources"
 
 # Reset simulation directory
 rm -rf "$SIM_DIR" && mkdir -p "$SIM_DIR"
+exit_on_fail "Failed to create simulation directory."
 
 # Create simulation directories
 mkdir -p "$C_SRC_DIR" "$C_OUT_DIR" "$COSIM_HDL_SRC_DIR" "$COSIM_HDL_OUT_DIR" \
     "$INPUT_VECTORS_DIR" "$HLS_VERIFY_DIR"
+exit_on_fail "Failed to create simulation subdirectories."
 
 # Copy integration header to a C source subdirectory so that its relative path
 # is correct with respect to the source file containing the kernel 
@@ -81,7 +89,9 @@ fi
 
 # Compile kernel's main function to generate inputs and golden outputs for the
 # simulation
-"$CLANGXX_BIN" "$SRC_DIR/$KERNEL_NAME.c" -D HLS_VERIFICATION \
+# Integration.h uses C++17, including filesystem and fold expressions.
+# Apple's clang defaults to some previous std
+"${CLANGXX_CMD[@]}" -std=c++17 "$SRC_DIR/$KERNEL_NAME.c" -D HLS_VERIFICATION \
   -DHLS_VERIFICATION_PATH="$SIM_DIR" -I "$DYNAMATIC_DIR/include" \
   -Wno-deprecated -o "$IO_GEN_BIN"
 exit_on_fail "Failed to build kernel for IO gen." "Built kernel for IO gen." 

@@ -239,6 +239,7 @@ static Res callKernel(Res (*kernel)(FunArgs...), RealArgs &&...args) {
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <vector>
 
 /// Whenever HLS_VERIFICATION is defined, this macro must contain the path to
