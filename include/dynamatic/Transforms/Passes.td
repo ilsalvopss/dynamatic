@@ -143,10 +143,11 @@ def HandshakeCheckSecurity
     : Pass<"handshake-check-security", "::mlir::ModuleOp"> {
   let summary = "Warns about secret-dependent Handshake branches and muxes.";
   let description = [{
-    Traces data dependencies from inputs listed in hwsec.secret_args to
-    handshake.cond_br conditions. The initial rules cover arithmetic, forks,
-    buffers, and branch payloads. Token availability and merge and mux
-    operations are outside this analysis.
+    Traces secret inputs listed in hwsec.secret_args to handshake.cond_br
+    conditions and multi-input handshake.mux selectors. Tracks payloads through
+    supported arithmetic and routing operations. Also follows token availability
+    through supported arithmetic, forwarding, selection, merging, and join
+    operations.
   }];
 }
 
