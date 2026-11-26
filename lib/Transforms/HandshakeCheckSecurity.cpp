@@ -11,7 +11,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
-#include <utility>
+#include <tuple>
 
 // [START Boilerplate code for the MLIR pass]
 #include "dynamatic/Transforms/Passes.h" // IWYU pragma: keep
@@ -24,9 +24,28 @@ namespace dynamatic {
 using namespace mlir;
 using namespace dynamatic;
 
-/// Returns the results whose payload may depend on this operand's payload.
-static ValueRange getPayloadDependentResults(const OpOperand &use) {
-  Operation *op = use.getOwner();
+namespace {
+
+enum class DependencyKind { Payload, Availability };
+
+/// A secret can affect the bits a result carries, the arrival of its token,
+/// or both. Each range refers to result storage owned by the operation.
+struct DependentResults {
+  ValueRange payload;
+  ValueRange availability;
+};
+
+} // namespace
+
+/// Returns the results whose payload or availability may depend on the given
+/// aspect of this operand.
+/// The semantics here are:
+///     (operand, Payload) => the op. results depend on the payload of input `operand`
+///     (operand, Availability) => the op. results depend on the availability of input `operand`
+static DependentResults getDependentResults(const OpOperand &operand,
+                                            DependencyKind kind) {
+  Operation *op = operand.getOwner();
+  const auto results = op->getResults();
 
   if (auto branch = dyn_cast<handshake::ConditionalBranchOp>(op)) {
     // From HandshakeOps.td:
@@ -34,40 +53,93 @@ static ValueRange getPayloadDependentResults(const OpOperand &use) {
     // branch.  The data input is propagated to one of the two outputs
     // based on the condition input.
 
-    if (&use == &branch.getDataOperandMutable()[0])
-      return op->getResults();
+    // An operand's payload gets "propagated" only if it is the data operand
+    if (kind == DependencyKind::Payload &&
+        &operand == &branch.getDataOperandMutable()[0])
+      return {results, {}};
 
-    return {};
+    // either kind == Payload and operand is the condition
+    //    => the condition payload chooses which output
+    // or kind == Availability and operand is any:
+    //    => the availability of the output depends on the Availability of
+    //       both inputs (data+condition)
+
+    return {{}, results};
+  }
+
+  if (auto merge = dyn_cast<handshake::ControlMergeOp>(op)) {
+    // Result 0 carries the winning input's payload. Result 1 identifies its
+    // port (index), so a secret payload in `operand` propagates only to result 0.
+    if (kind == DependencyKind::Payload)
+      return {results.take_front(), {}};
+
+    // kind == Availability:
+
+    // Both outputs get a token from the winning input. With one input the
+    // index is always zero and the same port always supplies the data.
+    // Its arrival can therefore change only the availability of the outputs.
+    if (merge.getDataOperands().size() == 1)
+      return {{}, results};
+
+    // With competing inputs, arrival can change the winning port. That can
+    // change both the numeric index and the payload selected from the inputs.
+    return {results, results};
   }
 
   if (auto mux = dyn_cast<handshake::MuxOp>(op)) {
     // Every candidate can supply the payload. The selector can change which
     // payload is chosen only when there are multiple candidates.
-    if (&use == &mux.getSelectOperandMutable()[0] &&
-        mux.getDataOperands().size() == 1)
-      return {};
 
-    return mux->getResults();
+    // Output valid requires the selector token AND the selected candidate.
+    // Any candidate can be selected, so conservatively follow its arrival.
+    if (kind == DependencyKind::Availability)
+      return {{}, results};
+
+    // kind == Payload:
+
+    if (&operand == &mux.getSelectOperandMutable()[0]) {
+      // The selector's payload choose which candidate's valid gates the output.
+      if (mux.getDataOperands().size() == 1)
+        return {{}, results};
+
+      return {results, results};
+    }
+
+    // kind == Payload && operand is a "candidate" input
+    return {results, {}};
   }
+
+  if (kind == DependencyKind::Availability) {
+    // A buffer can delay a token, but a token "exiting" requires it has
+    // entered before!
+    if (isa<handshake::BufferOp>(op))
+      return {{}, results};
+
+    return {};
+  }
+
+  // kind == Payload:
 
   // Forks, branches, and buffers forward the payload. Init forwards inputs
   // after its reset token, and ndwire preserves the payload across stalls.
   if (isa<handshake::ForkOp, handshake::LazyForkOp, handshake::BranchOp,
           handshake::BufferOp, handshake::InitOp, handshake::NDWireOp>(op))
-    return op->getResults();
+    return {results, {}};
 
   // A constant's ctrl decides when the token appears. The data is.. constant.
   // Look at HandshakeArithOps.td
   if (isa<handshake::ConstantOp>(op))
     return {};
 
-  // noti complements its input bits. For arithmetic, including comparisons,
-  // casts, and select, any operand may influence the result.
+  // noti complements its input bits (and it's outside the ArithOpInterface).
+  // For arithmetic, including comparisons, casts, and select,
+  // any operand may influence the result.
   if (isa<handshake::NotIOp, handshake::ArithOpInterface>(op))
-    return op->getResults();
+    return {results, {}};
 
-  // Stop at unsupported operations, such as merges. An empty result here is
-  // not evidence of independence.
+  // Stop at unsupported operations, such as handshake.merge. An empty result
+  // here is not evidence of independence.
+  // Or I could be conservative and return all results????
   return {};
 }
 
@@ -84,16 +156,23 @@ static LogicalResult checkFunction(handshake::FuncOp func) {
 
   // Maps each value to the secret arguments that may influence its payload.
   DenseMap<Value, SmallVector<unsigned>> payloadSources;
-  // Worklist of (value, source) pairs to propagate through the SSA graph
-  SmallVector<std::pair<Value, unsigned>> worklist;
+  // A public payload can arrive on "a secretly chosen route".
+  // Track also the "availability" of token
+  DenseMap<Value, SmallVector<unsigned>> availabilitySources;
+  // Worklist of (value, source) pairs to propagate through the SSA graph,
+  // tagged with the kind of dependency that reached the value.
+  SmallVector<std::tuple<Value, unsigned, DependencyKind>> worklist;
 
-  auto enqueue = [&](Value value, unsigned index) {
-    auto &valueSources = payloadSources[value];
+  auto enqueue = [&](Value value, unsigned index, DependencyKind kind) {
+    auto &sources =
+        kind == DependencyKind::Payload ? payloadSources : availabilitySources;
+
+    auto &valueSources = sources[value];
     if (llvm::is_contained(valueSources, index))
       return;
 
     valueSources.push_back(index);
-    worklist.emplace_back(value, index);
+    worklist.emplace_back(value, index, kind);
   };
 
   // The frontend encodes zero-based argument positions as i64 attributes.
@@ -116,27 +195,34 @@ static LogicalResult checkFunction(handshake::FuncOp func) {
       return func.emitOpError("'hwsec.secret_args' must refer to a data channel, "
                               "got argument #") << argIndex;
 
-    // First: mark the argument itself as dependent on its own index
-    enqueue(argument, argIndex);
+    // First: mark the argument itself as dependent on its own index.
+    // The annotation describes the argument's value when a token arrives.
+    enqueue(argument, argIndex, DependencyKind::Payload);
   }
 
   // Follow SSA uses until there are no new dependencies to propagate.
-  // A (value, source) pair enters the worklist only once
+  // A (value, source) pair enters the worklist only once per kind.
   while (!worklist.empty()) {
-    // pop a (value, source) pair
-    auto [value, index] = worklist.pop_back_val();
+    // Pop a (value, source) pair and the kind to propagate.
+    auto [value, index, kind] = worklist.pop_back_val();
 
     for (OpOperand &use : value.getUses()) {
       // use is any operand of an operation that uses value as an input
 
-      for (Value result : getPayloadDependentResults(use)) {
+      auto [payload, availability] = getDependentResults(use, kind);
+
+      for (Value result : payload) {
         // Only data channels carry payload values for this worklist.
         if (isa<handshake::ChannelType>(result.getType()))
-          enqueue(result, index);
+          enqueue(result, index, DependencyKind::Payload);
       }
+
+      for (Value result : availability)
+        enqueue(result, index, DependencyKind::Availability);
     }
   }
 
+  // A decision reads the predicate or selector bits when its token arrives.
   auto warnIfSecret = [&](Operation *op, Value value, StringRef role) {
     const auto found = payloadSources.find(value);
     if (found == payloadSources.end())
