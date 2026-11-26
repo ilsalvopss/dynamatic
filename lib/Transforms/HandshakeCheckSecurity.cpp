@@ -67,22 +67,23 @@ static DependentResults getDependentResults(const OpOperand &operand,
     return {{}, results};
   }
 
-  if (auto merge = dyn_cast<handshake::ControlMergeOp>(op)) {
-    // Result 0 carries the winning input's payload. Result 1 identifies its
-    // port (index), so a secret payload in `operand` propagates only to result 0.
+  if (isa<handshake::MergeOp, handshake::ControlMergeOp>(op)) {
+    // Result 0 carries the winning input's payload. For control_merge,
+    // result 1 identifies its port (index), so a secret payload in `operand`
+    // propagates only to result 0.
     if (kind == DependencyKind::Payload)
       return {results.take_front(), {}};
 
     // kind == Availability:
 
-    // Both outputs get a token from the winning input. With one input the
-    // index is always zero and the same port always supplies the data.
+    // Each output gets a token from the winning input. With one input the
+    // control_merge index is always zero and the same port supplies the data.
     // Its arrival can therefore change only the availability of the outputs.
-    if (merge.getDataOperands().size() == 1)
+    if (op->getNumOperands() == 1)
       return {{}, results};
 
     // With competing inputs, arrival can change the winning port. That can
-    // change both the numeric index and the payload selected from the inputs.
+    // change the selected payload and, for control_merge, the numeric index.
     return {results, results};
   }
 
@@ -112,7 +113,13 @@ static DependentResults getDependentResults(const OpOperand &operand,
   if (kind == DependencyKind::Availability) {
     // A buffer can delay a token, but a token "exiting" requires it has
     // entered before!
-    if (isa<handshake::BufferOp>(op))
+    // Forwarders, arithmetic, and join may wait on this operand's token.
+    // For init, this conservatively covers tokens after its reset token.
+    // ArithOpInterface includes constants, whose trigger controls emission.
+    if (isa<handshake::ForkOp, handshake::LazyForkOp, handshake::BranchOp,
+            handshake::BufferOp, handshake::InitOp, handshake::NDWireOp,
+            handshake::NotIOp, handshake::ArithOpInterface, handshake::JoinOp>(
+            op))
       return {{}, results};
 
     return {};
@@ -137,7 +144,7 @@ static DependentResults getDependentResults(const OpOperand &operand,
   if (isa<handshake::NotIOp, handshake::ArithOpInterface>(op))
     return {results, {}};
 
-  // Stop at unsupported operations, such as handshake.merge. An empty result
+  // Stop at unsupported operations, such as handshake.load. An empty result
   // here is not evidence of independence.
   // Or I could be conservative and return all results????
   return {};
