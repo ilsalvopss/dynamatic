@@ -148,7 +148,11 @@ def HandshakeCheckSecurity
     Tracks payloads through supported arithmetic and routing operations. Also
     follows token availability through supported arithmetic, forwarding,
     selection, merging, and join operations.
+    By default, findings are warnings. With fail-on-warning, findings are errors
+    and the pass fails after checking all functions.
   }];
+  let options = [Option<"failOnWarning", "fail-on-warning", "bool", "false",
+                       "If true, the pass will fail if any secret-dependent decisions are found.">];
 }
 
 def HandshakeHoistExtInstances : DynamaticPass<"handshake-hoist-ext-instances"> {

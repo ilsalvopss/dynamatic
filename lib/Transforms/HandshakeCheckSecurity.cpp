@@ -161,7 +161,7 @@ static DependentResults getDependentResults(const OpOperand &operand,
   return {};
 }
 
-static LogicalResult checkFunction(handshake::FuncOp func) {
+static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) {
   Attribute attr = func->getAttr("hwsec.secret_args");
   // External functions have no body to check, also
   // if there is no metadata, there are no secret inputs to check
@@ -244,35 +244,43 @@ static LogicalResult checkFunction(handshake::FuncOp func) {
   auto warnIfSecret = [&](Operation *op, Value value, StringRef role) {
     const auto found = payloadSources.find(value);
     if (found == payloadSources.end())
-      return;
+      return success();
 
     auto &secretIdxs = found->second;
     llvm::sort(secretIdxs);
 
-    auto warning = op->emitWarning();
+    auto diagnostic = strict ? op->emitError() : op->emitWarning();
 
-    warning << "@" << func.getName() << ": " << role << " may depend on secret "
-            << (secretIdxs.size() == 1 ? "input " : "inputs ");
-    llvm::interleaveComma(secretIdxs, warning, [&](unsigned index) {
-      warning << '#' << index << " ('" << func.getArgName(index).getValue()
-              << "')";
+    diagnostic << "@" << func.getName() << ": " << role << " may depend on secret "
+               << (secretIdxs.size() == 1 ? "input " : "inputs ");
+    llvm::interleaveComma(secretIdxs, diagnostic, [&](unsigned index) {
+      diagnostic << '#' << index << " ('" << func.getArgName(index).getValue()
+                 << "')";
     });
+
+    return strict ? failure() : success();
   };
 
+  LogicalResult result = success();
+
   for (auto branch : func.getOps<handshake::ConditionalBranchOp>()) {
-    warnIfSecret(branch, branch.getConditionOperand(), "branch condition");
+    if (failed(warnIfSecret(branch, branch.getConditionOperand(),
+                            "branch condition")))
+      result = failure();
   }
 
   for (auto mux : func.getOps<handshake::MuxOp>()) {
-    if (mux.getDataOperands().size() > 1)
-      warnIfSecret(mux, mux.getSelectOperand(), "mux select");
+    if (mux.getDataOperands().size() > 1 &&
+        failed(warnIfSecret(mux, mux.getSelectOperand(), "mux select")))
+      result = failure();
   }
 
   for (auto select : func.getOps<handshake::SelectOp>()) {
-    warnIfSecret(select, select.getCondition(), "select condition");
+    if (failed(warnIfSecret(select, select.getCondition(), "select condition")))
+      result = failure();
   }
 
-  return success();
+  return result;
 }
 
 namespace {
@@ -281,13 +289,21 @@ struct HandshakeCheckSecurityPass
     : public dynamatic::impl::HandshakeCheckSecurityBase<
           HandshakeCheckSecurityPass> {
 
+  using HandshakeCheckSecurityBase::HandshakeCheckSecurityBase;
+
   void runOnOperation() override {
+    LogicalResult result = success();
 
     // Check every handshake.func in the module.
     for (const auto func : getOperation().getOps<handshake::FuncOp>()) {
-      if (failed(checkFunction(func)))
-        return signalPassFailure();
+      // When strict, we fail on any warning;
+      // regardless, we always emit all warnings
+      if (failed(checkFunction(func, failOnWarning)))
+        result = failure();
     }
+
+    if (failed(result))
+      return signalPassFailure();
 
     // We only emit warnings or we fail.
     // No changes are made to the IR, so all analyses are preserved.
