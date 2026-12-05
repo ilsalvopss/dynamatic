@@ -26,6 +26,7 @@ ENABLE_SHORT_CIRCUIT=${16}
 ENABLE_DUPLICATION=${17:-0}
 CALCULATE_PATH_DELAYS=${18}
 INSTRUMENT_II=${19}
+SECURITY_STRICT=${20:-0}
 
 LLVM=$DYNAMATIC_DIR/llvm-project
 DYNAMATIC_BINS=$DYNAMATIC_DIR/bin
@@ -451,6 +452,7 @@ exit_on_fail "Failed to generate handshake_export" "Generated handshake_export"
 export_dot "$F_HANDSHAKE_EXPORT" "$KERNEL_NAME"
 export_cfg "$F_CF_TRANSFORMED" "${KERNEL_NAME}_CFG"
 
+CHECK_SECURITY_PASS="--handshake-check-security=fail-on-warning=$SECURITY_STRICT"
 LOWER_TO_HW_PASS="--lower-handshake-to-hw=instrument-ii=${INSTRUMENT_II:-0}"
 
 if [[ $USE_RIGIDIFICATION -ne 0 ]]; then
@@ -461,14 +463,14 @@ if [[ $USE_RIGIDIFICATION -ne 0 ]]; then
   # security check and
   # handshake level -> hw level
   "$DYNAMATIC_OPT_BIN" "$F_HANDSHAKE_RIGIDIFIED" \
-    --handshake-check-security $LOWER_TO_HW_PASS \
+    "$CHECK_SECURITY_PASS" "$LOWER_TO_HW_PASS" \
     > "$F_HW"
   exit_on_fail "Failed to lower to HW" "Lowered to HW"
 else
   # security check and
   # handshake level -> hw level
   "$DYNAMATIC_OPT_BIN" "$F_HANDSHAKE_EXPORT" \
-    --handshake-check-security $LOWER_TO_HW_PASS \
+    "$CHECK_SECURITY_PASS" "$LOWER_TO_HW_PASS" \
     > "$F_HW"
   exit_on_fail "Failed to lower to HW" "Lowered to HW"
 fi

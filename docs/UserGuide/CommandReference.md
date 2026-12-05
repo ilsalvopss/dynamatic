@@ -19,6 +19,9 @@ The `--buffer-algorithm` flag allows users to use smart buffer placement algorit
 
 The `--fast-token-delivery` flag enables the *Fast Token Delivery (FTD)* algorithm during the CF → Handshake lowering stage. Note that this option is currently incompatible with smart buffer placement algorithms.
 
+The `--security-strict` flag turns warnings about potential secret-dependent Handshake decisions into errors and aborts compilation.
+Without this flag, these findings are warnings and compilation continues.
+
 - `write-hdl [--hdl <vhdl|verilog|smv>]`: Convert results from `compile` to a VHDL, Verilog or SMV file.
 - `simulate [--simulator <vsim|xsim|ghdl|verilator]`: Simulates the HDL produced by `write-hdl`. 
 > [!NOTE]  
