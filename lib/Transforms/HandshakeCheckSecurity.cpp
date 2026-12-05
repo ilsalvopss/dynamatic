@@ -10,7 +10,9 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "dynamatic/Analysis/NameAnalysis.h"
 #include "dynamatic/Dialect/Handshake/HandshakeOps.h"
+#include "dynamatic/Support/CFG.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -251,7 +253,22 @@ static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) 
 
     auto diagnostic = strict ? op->emitError() : op->emitWarning();
 
-    diagnostic << "@" << func.getName() << ": " << role << " may depend on secret "
+    auto bb = getLogicBB(op);
+    auto name = op->getAttrOfType<StringAttr>(NameAnalysis::ATTR_NAME);
+    bool hasName = name && !name.getValue().empty();
+    diagnostic << "@" << func.getName();
+    if (bb || hasName) {
+      diagnostic << " [";
+      if (bb)
+        diagnostic << "BB " << *bb;
+      if (bb && hasName)
+        diagnostic << ", ";
+      if (hasName)
+        diagnostic << name.getValue();
+      diagnostic << "]";
+    }
+
+    diagnostic << ": " << role << " may depend on secret "
                << (secretIdxs.size() == 1 ? "input " : "inputs ");
     llvm::interleaveComma(secretIdxs, diagnostic, [&](unsigned index) {
       diagnostic << '#' << index << " ('" << func.getArgName(index).getValue()
