@@ -39,6 +39,9 @@ DYNAMATIC_PROFILER_BIN="$DYNAMATIC_DIR/bin/exp-frequency-profiler"
 DYNAMATIC_EXPORT_DOT_BIN="$DYNAMATIC_DIR/bin/export-dot"
 DYNAMATIC_EXPORT_CFG_BIN="$DYNAMATIC_DIR/bin/export-cfg"
 
+CLANG_INCLUDE_ARGS=(-I "$DYNAMATIC_DIR/include" -I "$SRC_DIR"
+                    -I "$DYNAMATIC_DIR/build/include/clang_headers")
+
 RIGIDIFICATION_SH="$DYNAMATIC_DIR/experimental/tools/rigidification/rigidification.sh"
 
 # Generated directories/files
@@ -46,6 +49,7 @@ COMP_DIR="$OUTPUT_DIR/comp"
 
 F_C_SOURCE="$SRC_DIR/$KERNEL_NAME.c"
 F_C_REWRITTEN="$COMP_DIR/$KERNEL_NAME.c"
+F_C_METADATA="$COMP_DIR/$KERNEL_NAME.security.i"
 
 F_CLANG="$COMP_DIR/clang.ll"
 F_CLANG_OPTIMIZED="$COMP_DIR/clang.opt.ll"
@@ -120,7 +124,7 @@ exit_on_fail "Failed to copy C source into $COMP_DIR" "Copied C source"
 
 if [[ "$ENABLE_SHORT_CIRCUIT" != "1" ]]; then
   "$DYNAMATIC_BINS/source-rewriter" "$F_C_REWRITTEN" -- \
-    -I "$DYNAMATIC_DIR/include" -I "$SRC_DIR" -I "$DYNAMATIC_DIR/build/include/clang_headers"
+    "${CLANG_INCLUDE_ARGS[@]}"
   exit_on_fail "Failed to disable short-circuiting" "Disabled short-circuiting"
 fi
 
@@ -132,9 +136,7 @@ fi
 # https://clang.llvm.org/docs/LanguageExtensions.html#loop-unrolling
 # ------------------------------------------------------------------------------
 $DYNAMATIC_BINS/clang -O0 -funroll-loops -S -emit-llvm "$F_C_REWRITTEN" \
-  -I "$DYNAMATIC_DIR/include"  \
-  -I "$SRC_DIR" \
-  -I "$DYNAMATIC_DIR/build/include/clang_headers" \
+  "${CLANG_INCLUDE_ARGS[@]}" \
   -Werror=uninitialized \
   -Werror=shadow \
   -fplugin="$DYNAMATIC_DIR/build/lib/DynPragmasPlugin.so" \
@@ -251,6 +253,14 @@ $LLVM_TO_STD_TRANSLATION_BIN \
 exit_on_fail "Failed to convert to std dialect" \
   "Converted to std dialect"
 
+# Use the same compiler and includes used when producing LLVM IR above
+# to generate a "preprocessed" C to be used to extract metadata
+# (for example, as an input to --func-set-arg-names)
+"$DYNAMATIC_BINS/clang" -E -DDYNAMATIC_SECURITY_METADATA "$F_C_SOURCE" \
+  "${CLANG_INCLUDE_ARGS[@]}" -o "$F_C_METADATA"
+exit_on_fail "Failed to preprocess security metadata" \
+  "Preprocessed security metadata"
+
 # cf transformations (dynamatic)
 # - "drop-unlist-functions": Dropping the functions that are not needed in HLS
 # compilation.
@@ -260,7 +270,7 @@ $DYNAMATIC_OPT_BIN \
   --allow-unregistered-dialect \
   "$F_CF" \
   --drop-unlisted-functions="function-names=$KERNEL_NAME" \
-  --func-set-arg-names="source=$F_C_SOURCE include-dir=$DYNAMATIC_DIR/include" \
+  --func-set-arg-names="source=$F_C_METADATA" \
   --flatten-memref-row-major \
   --canonicalize \
   --arith-reduce-strength="max-adder-depth-mul=3" \

@@ -40,10 +40,14 @@ using namespace dynamatic;
 using FuncArgs = SmallVector<std::string>;
 using FuncSecretArgs = SmallVector<unsigned>;
 
+namespace {
+
 struct FuncInfo {
   FuncArgs argNames;
   FuncSecretArgs secretArgsIndices;
 };
+
+} // namespace
 
 using FuncData = llvm::StringMap<FuncInfo>;
 using FuncVisitorData = std::pair<FuncData &, ModuleOp>;
@@ -155,8 +159,9 @@ struct FuncSetArgNamesPass
       return signalPassFailure();
     }
 
-    // libclang can return an incomplete AST after a parse error. Do not use it
-    // to decide that a parameter has no secret annotation.
+    // libclang can return an incomplete AST after a parse error.
+    // now that we also check for security annotations here we're stricter
+    // to avoid that an incomplete AST "loses" a security annotation
     for (unsigned i = 0, e = clang_getNumDiagnostics(unit); i < e; ++i) {
       CXDiagnostic diagnostic = clang_getDiagnostic(unit, i);
 
