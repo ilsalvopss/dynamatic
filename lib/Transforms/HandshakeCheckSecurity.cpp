@@ -55,12 +55,35 @@ struct DependentResults {
 /// Returns the results whose payload or availability may depend on the given
 /// aspect of this operand.
 /// The semantics here are:
-///     (operand, Payload) => the op. results depend on the payload of input `operand`
-///     (operand, Availability) => the op. results depend on the availability of input `operand`
-static DependentResults getDependentResults(const OpOperand &operand,
+///     (operand, Payload) => the op. results depend on the payload of `operand`
+///     (operand, Availability) => the op. results depend on the availability of `operand`
+/// We return an Unmodeled marker if we haven't got a model for that op.
+static DependentResults getDependentResults(OpOperand &operand,
                                             DependencyKind kind) {
   Operation* op = operand.getOwner();
   const auto results = op->getResults();
+
+  if (isa<handshake::MemPortOpInterface>(op)) {
+    // Load/store ports forward the address and data on separate channels;
+    // the order, both for operand & result is address, data.
+
+    const auto forwarded = results.slice(operand.getOperandNumber(), 1);
+    // `forwarded` contains the result operand that corresponds to the
+    // input operand. for example, if operand is the address input, then
+    // `forwarded` will contain the address output.
+
+    // if op is the addr arg, the payload of addr result depends on the payload
+    // of the addr inp
+    // if op is the data arg, the payload of data result depends on the payload
+    // of the data inp
+    // availability of both doesn't depend on the payload
+    if (kind == DependencyKind::Payload)
+      return DependentResults {forwarded, {}};
+
+    // kind == Availability:
+    // via a very similar reasoning as above availability is "forwarded"
+    return DependentResults {{}, forwarded};
+  }
 
   // In the following ops the arguments die with the operation,
   // so they cannot influence any result.
