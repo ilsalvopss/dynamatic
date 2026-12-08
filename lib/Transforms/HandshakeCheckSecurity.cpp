@@ -352,6 +352,7 @@ struct HandshakeCheckSecurityPass
 
   using HandshakeCheckSecurityBase::HandshakeCheckSecurityBase;
 
+protected:
   void runOnOperation() override {
     LogicalResult result = success();
 
