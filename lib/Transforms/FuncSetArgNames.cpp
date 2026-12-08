@@ -219,12 +219,14 @@ struct FuncSetArgNamesPass
 
         SmallVector<Attribute> secretArgs;
         for (unsigned idx : secretArgsIndices) {
-          if (!isa<IntegerType, FloatType>(funcOp.getArgument(idx).getType())) {
+          const Type type = funcOp.getArgument(idx).getType();
+          if (!isa<IntegerType, FloatType, MemRefType>(type)) {
             funcOp.emitError()
-                << "hwsec.secret requires a scalar numeric parameter (parameter #"
-                << idx << ")";
+                << "hwsec.secret requires a numeric scalar or memref "
+                   "(parameter #" << idx << ")";
             return signalPassFailure();
           }
+
           secretArgs.push_back(
               IntegerAttr::get(IntegerType::get(ctx, 64), idx));
         }

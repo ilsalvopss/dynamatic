@@ -10,6 +10,8 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "llvm/ADT/STLExtras.h" // llvm::erase_if
+
 // [START Boilerplate code for the MLIR pass]
 #include "dynamatic/Transforms/Passes.h" // IWYU pragma: keep
 namespace dynamatic {
@@ -39,30 +41,34 @@ struct HandshakeRemoveUnusedMemRefsPass
     auto secretAttr = func->getAttrOfType<ArrayAttr>("hwsec.secret_args");
     auto secretArgs = to_vector(secretAttr ? secretAttr.getValue()
                                          : ArrayRef<Attribute>());
+
+    // Check once that each entry in secret_args can be safely
+    // casted to IntegerAttr and fits in getInt()
+    for (Attribute entry : secretArgs) {
+      const auto index = dyn_cast<IntegerAttr>(entry);
+      if (!index || !index.getType().isSignlessInteger(64)) {
+        func.emitOpError("'hwsec.secret_args' must contain i64 indices");
+        signalPassFailure();
+        return;
+      }
+    }
+
     for (BlockArgument arg : llvm::reverse(func.getArguments())) {
       if (!arg.use_empty() || !isa<MemRefType>(arg.getType()))
         continue;
 
       unsigned argIndex = arg.getArgNumber();
 
+      // A removed memref should no longer be in the secret_args array
+      llvm::erase_if(secretArgs, [&](Attribute entry) {
+        const auto index = cast<IntegerAttr>(entry);
+        return index.getInt() == argIndex;
+      });
+
+      // Erasing this slot shifts every later secret argument left.
       for (Attribute &entry : secretArgs) {
-        auto index = dyn_cast<IntegerAttr>(entry);
-
-        if (index && index.getType().isSignlessInteger(64)) {
-          // A removed memref shouldn't at all be in the secret_args array
-
-          if (index.getInt() == argIndex) {
-            func.emitOpError("'hwsec.secret_args' must refer to a data "
-                             "channel, got argument #") << argIndex;
-
-            signalPassFailure();
-            return;
-          }
-
-          // Erasing this slot shifts every later secret argument left.
-          if (index.getInt() > argIndex)
-            entry = IntegerAttr::get(index.getType(), index.getInt() - 1);
-        }
+        if (auto index = cast<IntegerAttr>(entry); index.getInt() > argIndex)
+          entry = IntegerAttr::get(index.getType(), index.getInt() - 1);
       }
 
       func.eraseArgument(argIndex);

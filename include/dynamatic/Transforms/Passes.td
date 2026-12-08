@@ -92,10 +92,11 @@ def FuncSetArgNames : DynamaticPass<"func-set-arg-names"> {
   let summary = "Set C argument names and secret input metadata";
   let description = [{
     The pass uses clang's C API to parse C source or preprocessed C and replaces
-    the default argument names with the ones from the first C declaration of each function.
-    HWSEC_SECRET from dynamatic/Security.h may appear on scalar parameters in
-    any declaration. DYNAMATIC_SECURITY_METADATA is defined to expose
-    annotate("hwsec.secret"). It may already be exposed if the source is preprocessed.
+    the default argument names with the ones from the first C declaration of
+    each function. HWSEC_SECRET from dynamatic/Security.h may appear on numeric
+    scalars and memref parameters in any declaration. It marks the scalar value
+    or the memory contents as secret. DYNAMATIC_SECURITY_METADATA is defined to
+    expose annotate("hwsec.secret") where HWSEC_SECRET is used.
     Secret parameter indices are combined across declarations and stored as
     the function attribute hwsec.secret_args. Different secret annotations
     produce a warning; different parameter counts cause the pass to fail.
@@ -141,18 +142,19 @@ def HandshakeCanonicalize : DynamaticPass<"handshake-canonicalize"> {
 
 def HandshakeCheckSecurity
     : Pass<"handshake-check-security", "::mlir::ModuleOp"> {
-  let summary = "Warns about secret-dependent Handshake decisions.";
+  let summary = "Checks Handshake decisions and memory accesses for secret dependencies.";
   let description = [{
     Traces secret inputs listed in hwsec.secret_args to handshake.cond_br and
     handshake.select conditions and multi-input handshake.mux selectors.
-    Tracks payloads through supported arithmetic and routing operations. Also
-    follows token availability through supported arithmetic, forwarding,
-    selection, merging, and join operations.
+    Tracks payload and token availability through supported operations. Models
+    memory contents per memref, including annotated arrays and secret-dependent
+    writes. Reports secret-dependent load and store addresses and dependencies
+    that reach unmodeled operations.
     By default, findings are warnings. With fail-on-warning, findings are errors
     and the pass fails after checking all functions.
   }];
   let options = [Option<"failOnWarning", "fail-on-warning", "bool", "false",
-                       "If true, the pass will fail if any secret-dependent decisions are found.">];
+                       "If true, the pass will fail after reporting secret dependency findings.">];
 }
 
 def HandshakeHoistExtInstances : DynamaticPass<"handshake-hoist-ext-instances"> {
