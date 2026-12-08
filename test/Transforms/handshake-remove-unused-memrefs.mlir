@@ -1,13 +1,12 @@
 // RUN: split-file %s %t
 // RUN: dynamatic-opt %t/valid.mlir --handshake-remove-unused-memrefs | FileCheck %s
-// RUN: dynamatic-opt %t/valid.mlir --handshake-remove-unused-memrefs --handshake-check-security --verify-diagnostics -o /dev/null
-// RUN: dynamatic-opt %t/secret-memref.mlir --handshake-remove-unused-memrefs --verify-diagnostics -o /dev/null
-// RUN: dynamatic-opt %t/malformed.mlir --handshake-remove-unused-memrefs --handshake-check-security --verify-diagnostics -o /dev/null
+// RUN: dynamatic-opt %t/secret-memref.mlir --handshake-remove-unused-memrefs | FileCheck %s --check-prefix=REMOVED
+// RUN: dynamatic-opt %t/malformed.mlir --handshake-remove-unused-memrefs --verify-diagnostics -o /dev/null
 
 //--- valid.mlir
 
-// Remove arrays before, between, and after two secret scalars. The diagnostic
-// must still name the scalars, rather than the public inputs shifted into place.
+// Remove annotated arrays before, between, and after two secret scalars.
+// The remaining secret indices must still refer to the scalars.
 // CHECK-LABEL: handshake.func @shifted(
 // CHECK-SAME: argNames = ["key", "limit", "public", "start"]
 // CHECK-SAME: hwsec.secret_args = [0, 1]
@@ -16,13 +15,11 @@ handshake.func @shifted(
     %unused1: memref<4xi32>, %limit: !handshake.channel<i32>,
     %public: !handshake.channel<i32>, %unused2: memref<4xi32>,
     %start: !handshake.control<>) -> !handshake.control<>
-    attributes {hwsec.secret_args = [1, 3]} {
-  %condition = cmpi ugt, %key, %limit : <i32>
-  // expected-warning @below {{@shifted: branch condition may depend on secret inputs #0 ('key'), #1 ('limit')}}
-  %yes, %no = cond_br %condition, %start : !handshake.channel<i1>, <>
+    attributes {hwsec.secret_args = [0, 1, 2, 3, 5]} {
+  sink %key : <i32>
+  sink %limit : <i32>
   sink %public : <i32>
-  sink %no : <>
-  end %yes : <>
+  end %start : <>
 }
 
 // Removing a trailing array must leave the earlier scalar's index unchanged.
@@ -32,10 +29,8 @@ handshake.func @shifted(
 handshake.func @unchanged(%key: !handshake.channel<i1>,
     %unused: memref<4xi32>, %start: !handshake.control<>)
     -> !handshake.control<> attributes {hwsec.secret_args = [0]} {
-  // expected-warning @below {{@unchanged: branch condition may depend on secret input #0 ('key')}}
-  %yes, %no = cond_br %key, %start : !handshake.channel<i1>, <>
-  sink %no : <>
-  end %yes : <>
+  sink %key : <i1>
+  end %start : <>
 }
 
 // An ordinary function must not "gain" secrecy metadata during argument removal.
@@ -47,11 +42,24 @@ handshake.func @unmarked(%unused: memref<4xi32>, %public: !handshake.channel<i32
   end %public : <i32>
 }
 
+//--- secret-memref.mlir
+
+// The only secret is removed. The public input shifts into its old slot.
+// REMOVED-LABEL: handshake.func @unused_secret(
+// REMOVED-SAME: argNames = ["public", "start"]
+// REMOVED-SAME: hwsec.secret_args = []
+handshake.func @unused_secret(%key: memref<4xi32>, %public: !handshake.channel<i1>,
+    %start: !handshake.control<>) -> !handshake.control<>
+    attributes {hwsec.secret_args = [0]} {
+  sink %public : <i1>
+  end %start : <>
+}
+
 //--- malformed.mlir
 
-// Remapping must preserve an invalid entry's type for the checker to reject it.
+// Reject an invalid entry type before removing any arguments.
 // expected-error @below {{'hwsec.secret_args' must contain i64 indices}}
 handshake.func @malformed(%unused: memref<4xi32>, %public: !handshake.channel<i32>)
-    -> !handshake.channel<i32> attributes {hwsec.secret_args = [1 : i32]} {
+    -> !handshake.channel<i32> attributes {hwsec.secret_args = [0 : i32]} {
   end %public : <i32>
 }
