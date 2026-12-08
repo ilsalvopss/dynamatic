@@ -10,3 +10,5 @@ int renamed(int prototype_name);
 int renamed(int definition_name) { return definition_name; }
 
 void no_args(void) {}
+
+int array(int offset, const int key[8] HWSEC_SECRET) { return key[0] + offset; }
