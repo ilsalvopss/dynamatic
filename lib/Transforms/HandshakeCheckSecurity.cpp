@@ -14,6 +14,8 @@
 #include "dynamatic/Dialect/Handshake/HandshakeOps.h"
 #include "dynamatic/Support/CFG.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
@@ -48,6 +50,22 @@ struct DependentResults {
       : payload(payload), availability(availability), modeled(true) {}
 
   DependentResults(Unmodeled) : modeled(false) {}
+};
+
+struct MemoryDependencies {
+  // Maps a memory interface (LSQ or MC) to the memref it "wraps".
+  DenseMap<Operation*, Value> regions;
+
+  // Maps a memref to the data channels that can read from it.
+  DenseMap<Value, SmallVector<Value>> reads;
+
+  // Map the address input operand of a memory interface to the data channel
+  // that will carry the data read/wrote from/to that address.
+  DenseMap<OpOperand*, Value> addresses;
+
+  // Store address and data input operands that can affect region contents.
+  // The operand's owner identifies the region through `regions`.
+  DenseSet<OpOperand*> writes;
 };
 
 } // namespace
@@ -205,7 +223,94 @@ static DependentResults getDependentResults(OpOperand &operand,
   // We have no model for the payload of other operations
   // let's be clear on that
   return Unmodeled{};
+}
 
+static MemoryDependencies getMemoryDependencies(handshake::FuncOp func) {
+  MemoryDependencies memory;
+
+  // memory controller (MC) and LSQ ops both implement MemoryOpInterface
+  // each of them is responsible for a memory region, identified by a memref
+  for (auto interface : func.getOps<handshake::MemoryOpInterface>()) {
+    auto ports = getMemoryPorts(interface);
+
+    Value memref;
+
+    if (interface.isMasterInterface()) {
+      // here the possible cases are:
+      // 1. `interface` is a memory controller, by itself
+      // 2. `interface` is a memory controller, and an LSQ is connected to it
+      // 3. `interface` is an LSQ, by itself
+
+      // In each case, the interface carries the memref as an operand.
+      memref = interface.getMemRef();
+    } else if (!ports.interfacePorts.empty()) {
+      // Note the ELSE here!
+      // The interface must be an LSQ connected to a memory controller.
+      // We're recovering the memref from the connected controller
+      auto controller = cast<MCLoadStorePort>(ports.interfacePorts.front());
+      memref = controller->getMCOp().getMemRef();
+    }
+
+    if (!memref) {
+      // This should never happen? Maybe a warning could be issued here
+      continue;
+    }
+
+    Operation* op = interface.getOperation();
+
+    memory.regions[op] = memref;
+
+    auto &reads = memory.reads[memref];
+    auto addRead = [&](const unsigned addressIdx, const unsigned resultIdx) {
+      // This result is the channel on which the interface returns the read data.
+      const Value dataReadChannel = op->getResult(resultIdx);
+
+      // This memref can be accessed from this read channel:
+      // If the region's contents become secret, this response may carry them.
+      reads.push_back(dataReadChannel);
+
+      // This address input to the memory interface
+      // selects the data that will be read on this channel.
+      memory.addresses[&op->getOpOperand(addressIdx)] = dataReadChannel;
+    };
+
+    for (const auto &group : ports.groups) {
+      // Each port description is a connection to a load/store op
+      for (const auto &port : group.accessPorts) {
+        if (auto load = dyn_cast<LoadPort>(port)) {
+          // This port represents a load from the memory interface
+
+          // The address input selects the data that will be read on the data output.
+          addRead(load->getAddrInputIndex(), load->getDataOutputIndex());
+        } else if (auto store = dyn_cast<StorePort>(port)) {
+          auto* address = &op->getOpOperand(store->getAddrInputIndex());
+
+          // this address input channel selects the target of a store
+          memory.addresses.try_emplace(address);
+
+          // this address input channel selects the target of a store,
+          // so it can affect region contents
+          memory.writes.insert(address);
+
+          // this data input channel carries the data to be stored,
+          // so it can affect region contents
+          memory.writes.insert(&op->getOpOperand(store->getDataInputIndex()));
+        }
+      }
+    }
+
+    // MCs can also serve reads from an LSQ through a shared connection
+    for (const auto &port : ports.interfacePorts) {
+      // An LSQLoadStorePort describes the LSQ client of the current controller
+      if (auto lsq = dyn_cast<LSQLoadStorePort>(port)) {
+        // The LSQ sends a read address to the MC and receives a response back
+
+        addRead(lsq->getLoadAddrInputIndex(), lsq->getLoadDataOutputIndex());
+      }
+    }
+  }
+
+  return memory;
 }
 
 static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) {
@@ -218,11 +323,16 @@ static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) 
   if (!indices)
     return func.emitOpError("'hwsec.secret_args' must be an array");
 
-  // Maps each value to the secret arguments that may influence its payload.
+  // Maps each value to the secret arguments that may influence its payload,
+  // or its contents for a memref.
   DenseMap<Value, SmallVector<unsigned>> payloadSources;
+
   // A public payload can arrive on "a secretly chosen route".
   // Track also the "availability" of token
   DenseMap<Value, SmallVector<unsigned>> availabilitySources;
+
+  llvm::MapVector<Operation *, SmallVector<unsigned>> unmodeledSources;
+
   // Worklist of (value, source) pairs to propagate through the SSA graph,
   // tagged with the kind of dependency that reached the value.
   SmallVector<std::tuple<Value, unsigned, DependencyKind>> worklist;
@@ -264,16 +374,70 @@ static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) 
       enqueue(func.getArgument(argIndex), argIndex, DependencyKind::Payload);
   }
 
+  if (worklist.empty())
+    return success();
+
+  const auto memory = getMemoryDependencies(func);
   // Follow SSA uses until there are no new dependencies to propagate.
   // A (value, source) pair enters the worklist only once per kind.
   while (!worklist.empty()) {
     // Pop a (value, source) pair and the kind to propagate.
     auto [value, index, kind] = worklist.pop_back_val();
 
-    for (OpOperand &use : value.getUses()) {
-      // use is any operand of an operation that uses value as an input
+    // If value is a memrefs, all the reads from it may carry its contents
+    // propagate to all read channels that can read from this memref
+    if (auto it = memory.reads.find(value); it != memory.reads.end()) {
+      for (Value channel : it->second)
+        enqueue(channel, index, DependencyKind::Payload);
+    }
 
+    for (OpOperand& use : value.getUses()) {
+      // use is any operand of an operation that uses value as an input
+      Operation* op = use.getOwner();
+
+      // If this operand is an input argument to a memory interface:
+      if (Value memref = memory.regions.lookup(op)) {
+        // If this is an operand coming from a store,
+        // either the address or the data input, then the contents of the
+        // destination memref may be affected by the secret input.
+        if (memory.writes.contains(&use))
+          enqueue(memref, index, DependencyKind::Payload);
+
+        // `address` has a value if this operand is an address input
+        // to a memory interface.
+        auto address = memory.addresses.find(&use);
+        bool secretAddress = kind == DependencyKind::Payload &&
+                             address != memory.addresses.end();
+
+        // If address is mapped to a read channel, the read data
+        // depends on the address input, which may depend on a secret input.
+        if (secretAddress && address->second)
+          enqueue(address->second, index, DependencyKind::Payload);
+
+        if (secretAddress || kind == DependencyKind::Availability) {
+          // This is an address input to a memory interface or
+          // the secret aspect of this operand is its availability
+          // Thus, the availability of any result of this memory interface
+          // may depend on the secret input availability.
+          for (Value result : op->getResults())
+            enqueue(result, index, DependencyKind::Availability);
+        }
+
+        continue;
+      }
+
+      // This operand is not an input to a memory interface,
+      // let's follow the SSA graph
       auto results = getDependentResults(use, kind);
+      if (!results.modeled) {
+        // We have no model for the operation's behavior.
+        // Let's be clear on that, and report it to the user.
+        auto &sources = unmodeledSources[op];
+        if (!llvm::is_contained(sources, index))
+          sources.push_back(index);
+
+        continue;
+      }
 
       for (Value result : results.payload) {
         // Only data channels carry payload values for this worklist.
@@ -286,13 +450,8 @@ static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) 
     }
   }
 
-  // A decision reads the predicate or selector bits when its token arrives.
-  auto warnIfSecret = [&](Operation *op, Value value, StringRef role) {
-    const auto found = payloadSources.find(value);
-    if (found == payloadSources.end())
-      return success();
-
-    auto &secretIdxs = found->second;
+  auto report = [&](Operation *op, StringRef role,
+                    SmallVectorImpl<unsigned> &secretIdxs) {
     llvm::sort(secretIdxs);
 
     auto diagnostic = strict ? op->emitError() : op->emitWarning();
@@ -322,6 +481,15 @@ static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) 
     return strict ? failure() : success();
   };
 
+  // A decision or memory address uses the bits carried by the token.
+  auto warnIfSecret = [&](Operation *op, Value value, StringRef role) {
+    auto found = payloadSources.find(value);
+    if (found == payloadSources.end())
+      return success();
+
+    return report(op, role, found->second);
+  };
+
   LogicalResult result = success();
 
   for (auto branch : func.getOps<handshake::ConditionalBranchOp>()) {
@@ -338,6 +506,23 @@ static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) 
 
   for (auto select : func.getOps<handshake::SelectOp>()) {
     if (failed(warnIfSecret(select, select.getCondition(), "select condition")))
+      result = failure();
+  }
+
+  for (auto port : func.getOps<handshake::MemPortOpInterface>()) {
+    StringRef role = isa<handshake::LoadOp>(port.getOperation())
+                         ? "load address"
+                         : "store address";
+
+    if (failed(warnIfSecret(port, port.getAddressInput(), role)))
+      result = failure();
+  }
+
+  for (auto &[op, sources] : unmodeledSources) {
+    std::string role =
+        ("unmodeled operation '" + op->getName().getStringRef() + "'").str();
+
+    if (failed(report(op, role, sources)))
       result = failure();
   }
 
