@@ -64,6 +64,7 @@ struct MemoryDependencies {
   DenseMap<OpOperand*, Value> addresses;
 
   // Store address and data input operands that can affect region contents.
+  // This includes the control operands of LSQ groups with stores.
   // The operand's owner identifies the region through `regions`.
   DenseSet<OpOperand*> writes;
 };
@@ -94,6 +95,8 @@ static DependentResults getDependentResults(OpOperand &operand,
     // of the addr inp
     // if op is the data arg, the payload of data result depends on the payload
     // of the data inp
+    // NOTE: the data result dependency on the addr argument is modeled by the
+    //       memory-interface model produced by getMemoryDependencies()
     // availability of both doesn't depend on the payload
     if (kind == DependencyKind::Payload)
       return DependentResults {forwarded, {}};
@@ -275,6 +278,15 @@ static MemoryDependencies getMemoryDependencies(handshake::FuncOp func) {
     };
 
     for (const auto &group : ports.groups) {
+      // If the group has a control input and it is an LSQ with stores
+      // then the control input availability may affect region contents
+      if (group.ctrlPort &&
+          isa<handshake::LSQOp>(op) &&
+          group.hasAnyPort<StorePort>()) {
+        const auto ctrlPortIndex = group.ctrlPort->getCtrlInputIndex();
+        memory.writes.insert(&op->getOpOperand(ctrlPortIndex));
+      }
+
       // Each port description is a connection to a load/store op
       for (const auto &port : group.accessPorts) {
         if (auto load = dyn_cast<LoadPort>(port)) {
@@ -400,6 +412,7 @@ static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) 
         // If this is an operand coming from a store,
         // either the address or the data input, then the contents of the
         // destination memref may be affected by the secret input.
+        // The control of an LSQ group can also determine whether it writes.
         if (memory.writes.contains(&use))
           enqueue(memref, index, DependencyKind::Payload);
 
