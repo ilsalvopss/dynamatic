@@ -67,6 +67,9 @@ struct MemoryDependencies {
   // This includes the control operands of LSQ groups with stores.
   // The operand's owner identifies the region through `regions`.
   DenseSet<OpOperand*> writes;
+
+  // Control operands of LSQ groups.
+  DenseSet<OpOperand*> lsqGroupControls;
 };
 
 } // namespace
@@ -278,13 +281,16 @@ static MemoryDependencies getMemoryDependencies(handshake::FuncOp func) {
     };
 
     for (const auto &group : ports.groups) {
-      // If the group has a control input and it is an LSQ with stores
-      // then the control input availability may affect region contents
-      if (group.ctrlPort &&
-          isa<handshake::LSQOp>(op) &&
-          group.hasAnyPort<StorePort>()) {
-        const auto ctrlPortIndex = group.ctrlPort->getCtrlInputIndex();
-        memory.writes.insert(&op->getOpOperand(ctrlPortIndex));
+      if (group.ctrlPort && isa<handshake::LSQOp>(op)) {
+        auto* control = &op->getOpOperand(group.ctrlPort->getCtrlInputIndex());
+
+        // Collect the control operands of all LSQ groups
+        memory.lsqGroupControls.insert(control);
+
+        // If the group has a control input and it is an LSQ with stores
+        // then the control input availability may affect region contents
+        if (group.hasAnyPort<StorePort>())
+          memory.writes.insert(control);
       }
 
       // Each port description is a connection to a load/store op
