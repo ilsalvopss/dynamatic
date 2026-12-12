@@ -111,7 +111,7 @@ static DependentResults getDependentResults(OpOperand &operand,
 
   // In the following ops the arguments die with the operation,
   // so they cannot influence any result.
-  // TODO: maybe the availability of the operands of EndOp is really importnat instead....
+  // End op availability is reported after propagation.
   if (isa<handshake::SinkOp, handshake::DeadBufferOp, handshake::EndOp>(op))
     return {{}, {}};
 
@@ -349,7 +349,7 @@ static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) 
   // Track also the "availability" of token
   DenseMap<Value, SmallVector<unsigned>> availabilitySources;
 
-  llvm::MapVector<Operation *, SmallVector<unsigned>> unmodeledSources;
+  llvm::MapVector<Operation*, SmallVector<unsigned>> unmodeledSources;
 
   // Worklist of (value, source) pairs to propagate through the SSA graph,
   // tagged with the kind of dependency that reached the value.
@@ -469,15 +469,18 @@ static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) 
     }
   }
 
-  auto report = [&](Operation *op, StringRef role,
-                    SmallVectorImpl<unsigned> &secretIdxs) {
+  // Helper: report a warning or error if an op that may depend on secret inputs
+  auto report = [&](Operation* op, StringRef role,
+                    SmallVector<unsigned>& secretIdxs,
+                    StringRef detail = {}) {
     llvm::sort(secretIdxs);
 
     auto diagnostic = strict ? op->emitError() : op->emitWarning();
 
     auto bb = getLogicBB(op);
-    auto name = op->getAttrOfType<StringAttr>(NameAnalysis::ATTR_NAME);
-    bool hasName = name && !name.getValue().empty();
+    const auto name = op->getAttrOfType<StringAttr>(NameAnalysis::ATTR_NAME);
+    const bool hasName = name && !name.getValue().empty();
+
     diagnostic << "@" << func.getName();
     if (bb || hasName) {
       diagnostic << " [";
@@ -497,35 +500,119 @@ static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) 
                  << "')";
     });
 
-    return strict ? failure() : success();
-  };
-
-  // A decision or memory address uses the bits carried by the token.
-  auto warnIfSecret = [&](Operation *op, Value value, StringRef role) {
-    auto found = payloadSources.find(value);
-    if (found == payloadSources.end())
-      return success();
-
-    return report(op, role, found->second);
+    if (!detail.empty())
+      diagnostic << " (" << detail << ')';
   };
 
   LogicalResult result = success();
 
-  for (auto branch : func.getOps<handshake::ConditionalBranchOp>()) {
-    if (failed(warnIfSecret(branch, branch.getConditionOperand(),
-                            "branch condition")))
+  // Helper: check if a value may depend on secret inputs, and report it if so.
+  //         also track a failure if strict is set.
+  auto warnIfSecret = [&](Operation* op, const Value value, StringRef role) {
+    const auto found = payloadSources.find(value);
+    if (found == payloadSources.end())
+      return;
+
+    report(op, role, found->second);
+    if (strict)
       result = failure();
+  };
+
+  auto end = dyn_cast<handshake::EndOp>(func.getBodyBlock()->getTerminator());
+  if (!end)
+    return func.emitOpError("expected a handshake.end terminator");
+
+  // Helper: report secret-dependent timing at a function result or external
+  //         memory interface.
+  auto reportTiming = [&](Operation* op, SmallVector<unsigned>& sources,
+                          const StringRef label, const StringRef name) {
+    if (sources.empty())
+      return;
+
+    std::string detail = (label + " '" + name + "'").str();
+    report(op, "output timing", sources, detail);
+    if (strict)
+      result = failure();
+  };
+
+  // For each output of the function
+  for (auto [index, value] : llvm::enumerate(end.getInputs())) {
+    const auto found = availabilitySources.find(value);
+    if (found == availabilitySources.end())
+      continue;
+
+    // If any secret may affect the availability of this output report it
+    reportTiming(end, found->second, "result", func.getResName(index).getValue());
+  }
+
+  // For each external memref entering this function check if any secret
+  // may affect the timing of requests to it
+  for (auto indexedArg : llvm::enumerate(func.getArguments())) {
+    Value arg = indexedArg.value();
+    if (!isa<MemRefType>(arg.getType()))
+      continue;
+
+    auto users = arg.getUsers();
+    auto master = llvm::find_if(users, [&](Operation* user) {
+      auto interface = dyn_cast<handshake::MemoryOpInterface>(user);
+      return interface && interface.isMasterInterface() &&
+             interface.getMemRef() == arg;
+    });
+    if (master == users.end())
+      continue;
+
+    // Sources will contain the indices of secret arguments that
+    // may affect the timing of requests to this memref.
+    SmallVector<unsigned> sources;
+    auto collect = [&](const auto &dependencies, OpOperand* input) {
+      // `input` must be an operand of a memory interface handling this memref
+      if (memory.regions.lookup(input->getOwner()) != arg)
+        return;
+
+      // `input` operand must correspond to a value that we tracked as
+      // potentially depending on secret inputs
+      auto found = dependencies.find(input->get());
+      if (found == dependencies.end())
+        return;
+
+      for (unsigned source : found->second) {
+        if (!llvm::is_contained(sources, source))
+          sources.push_back(source);
+      }
+    };
+
+    // Request timing can depend on address bits or on the arrival of
+    // address, store data, or LSQ group control tokens.
+
+    // Collect all relevant address inputs
+    for (const auto& [address, _] : memory.addresses) {
+      collect(payloadSources, address);
+      collect(availabilitySources, address);
+    }
+    // Collect all relevant store data inputs
+    for (OpOperand* write : memory.writes) {
+      collect(availabilitySources, write);
+    }
+    // Collect all relevant LSQ group control inputs
+    for (OpOperand* control : memory.lsqGroupControls) {
+      collect(availabilitySources, control);
+    }
+
+    reportTiming(*master, sources, "memory requests for",
+                 func.getArgName(indexedArg.index()).getValue());
+  }
+
+  for (auto branch : func.getOps<handshake::ConditionalBranchOp>()) {
+    warnIfSecret(branch, branch.getConditionOperand(), "branch condition");
   }
 
   for (auto mux : func.getOps<handshake::MuxOp>()) {
-    if (mux.getDataOperands().size() > 1 &&
-        failed(warnIfSecret(mux, mux.getSelectOperand(), "mux select")))
-      result = failure();
+    if (mux.getDataOperands().size() > 1)
+      warnIfSecret(mux, mux.getSelectOperand(), "mux select");
   }
 
   for (auto select : func.getOps<handshake::SelectOp>()) {
-    if (failed(warnIfSecret(select, select.getCondition(), "select condition")))
-      result = failure();
+    warnIfSecret(select, select.getCondition(), "select condition");
   }
 
   for (auto port : func.getOps<handshake::MemPortOpInterface>()) {
@@ -533,15 +620,15 @@ static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) 
                          ? "load address"
                          : "store address";
 
-    if (failed(warnIfSecret(port, port.getAddressInput(), role)))
-      result = failure();
+    warnIfSecret(port, port.getAddressInput(), role);
   }
 
-  for (auto &[op, sources] : unmodeledSources) {
+  for (auto& [op, sources] : unmodeledSources) {
     std::string role =
         ("unmodeled operation '" + op->getName().getStringRef() + "'").str();
 
-    if (failed(report(op, role, sources)))
+    report(op, role, sources);
+    if (strict)
       result = failure();
   }
 
