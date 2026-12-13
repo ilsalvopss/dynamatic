@@ -81,7 +81,7 @@ struct MemoryDependencies {
 ///     (operand, Availability) => the op. results depend on the availability of `operand`
 /// We return an Unmodeled marker if we haven't got a model for that op.
 static DependentResults getDependentResults(OpOperand &operand,
-                                            DependencyKind kind) {
+                                            const DependencyKind kind) {
   Operation* op = operand.getOwner();
   const auto results = op->getResults();
 
@@ -111,7 +111,7 @@ static DependentResults getDependentResults(OpOperand &operand,
 
   // In the following ops the arguments die with the operation,
   // so they cannot influence any result.
-  // End op availability is reported after propagation.
+  // `End` op availability is reported after propagation.
   if (isa<handshake::SinkOp, handshake::DeadBufferOp, handshake::EndOp>(op))
     return {{}, {}};
 
@@ -231,6 +231,8 @@ static DependentResults getDependentResults(OpOperand &operand,
   return Unmodeled{};
 }
 
+/// Collects relevant aspects (see MemoryDependencies) of each memory interface
+/// in the function `func`.
 static MemoryDependencies getMemoryDependencies(handshake::FuncOp func) {
   MemoryDependencies memory;
 
@@ -333,7 +335,7 @@ static MemoryDependencies getMemoryDependencies(handshake::FuncOp func) {
 
 static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) {
   Attribute attr = func->getAttr("hwsec.secret_args");
-  // If there is no metadata, there are no secret inputs to check.
+  // If there is no security metadata, there are no secret inputs to check.
   if (!attr)
     return success();
 
@@ -345,10 +347,11 @@ static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) 
   // or its contents for a memref.
   DenseMap<Value, SmallVector<unsigned>> payloadSources;
 
-  // A public payload can arrive on "a secretly chosen route".
-  // Track also the "availability" of token
+  // Maps each value to the secret arguments that may influence its availability
   DenseMap<Value, SmallVector<unsigned>> availabilitySources;
 
+  // Maps each unmodeled operation to the secret arguments that may influence
+  // its payload or availability. Those will intentionally be over-conservative.
   llvm::MapVector<Operation*, SmallVector<unsigned>> unmodeledSources;
 
   // Worklist of (value, source) pairs to propagate through the SSA graph,
@@ -369,7 +372,7 @@ static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) 
 
   // The frontend encodes zero-based argument positions as i64 attributes.
   // Validate the metadata against the signature, including external functions.
-  auto argumentTypes = func.getArgumentTypes();
+  const auto argumentTypes = func.getArgumentTypes();
   for (Attribute entry : indices) {
     auto index = dyn_cast<IntegerAttr>(entry);
 
@@ -386,7 +389,7 @@ static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) 
       return func.emitOpError("'hwsec.secret_args' must refer to a data channel "
                               "or memref, got argument #") << argIndex;
 
-    // First: mark the argument itself as dependent on its own index.
+    // First: mark the argument Value itself as dependent on its own index.
     // External functions have no body to check.
     if (!func.isExternal())
       enqueue(func.getArgument(argIndex), argIndex, DependencyKind::Payload);
@@ -396,21 +399,22 @@ static LogicalResult checkFunction(handshake::FuncOp func, bool strict = false) 
     return success();
 
   const auto memory = getMemoryDependencies(func);
+
   // Follow SSA uses until there are no new dependencies to propagate.
   // A (value, source) pair enters the worklist only once per kind.
   while (!worklist.empty()) {
     // Pop a (value, source) pair and the kind to propagate.
     auto [value, index, kind] = worklist.pop_back_val();
 
-    // If value is a memrefs, all the reads from it may carry its contents
-    // propagate to all read channels that can read from this memref
+    // If value is a memref, all the reads from it may carry its contents.
+    // Propagate to all read channels that can read from this memref
     if (auto it = memory.reads.find(value); it != memory.reads.end()) {
       for (Value channel : it->second)
         enqueue(channel, index, DependencyKind::Payload);
     }
 
     for (OpOperand& use : value.getUses()) {
-      // use is any operand of an operation that uses value as an input
+      // use is any operand of an operation that uses value as an argument
       Operation* op = use.getOwner();
 
       // If this operand is an input argument to a memory interface:
