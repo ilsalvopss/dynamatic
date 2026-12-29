@@ -1,0 +1,33 @@
+Digraph G {
+  splines=spline
+  compound=true
+  "key" ["style"="solid", "shape"="diamond", "label"="key", "mlir_op"="handshake.func", color="#155BB3", penwidth=2.8]
+  "table_start" ["style"="dotted", "shape"="diamond", "label"="table_start", "mlir_op"="handshake.func"]
+  "start" ["style"="dotted", "shape"="diamond", "label"="start", "mlir_op"="handshake.func"]
+  "out0" ["style"="solid", "shape"="diamond", "label"="out0", "mlir_op"="handshake.func", color="#C22724", penwidth=3.0]
+  "table_end" ["style"="dotted", "shape"="diamond", "label"="table_end", "mlir_op"="handshake.func", color="#C22724", penwidth=3.0]
+  "end" ["style"="dotted", "shape"="diamond", "label"="end", "mlir_op"="handshake.func"]
+  "mem_controller1" ["style"="filled", "fillcolor"="coral", "shape"="box", "label"="mem_controller1", "mlir_op"="handshake.mem_controller", color="#C22724", penwidth=3.0]
+  "key" -> "trunci0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="0", "to"="ins", "arrowtail"="none", "from"="key", "to_idx"="0", color="#155BB3", penwidth=2.8]
+  "table_start" -> "mem_controller1" ["dir"="both", "style"="dotted", "arrowhead"="normal", "from_idx"="2", "to"="memStart", "arrowtail"="none", "from"="table_start", "to_idx"="1"]
+  "start" -> "fork0" ["dir"="both", "style"="dotted", "arrowhead"="normal", "from_idx"="3", "to"="ins", "arrowtail"="none", "from"="start", "to_idx"="0"]
+  "fork0" -> "mem_controller1" ["dir"="both", "style"="dotted", "arrowhead"="normal", "from_idx"="0", "to"="ctrlEnd", "arrowtail"="none", "from"="outs_0", "to_idx"="3"]
+  "fork0" -> "end" ["dir"="both", "style"="dotted", "arrowhead"="normal", "from_idx"="1", "to"="end", "arrowtail"="none", "from"="outs_1", "to_idx"="2"]
+  "mem_controller1" -> "load0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="0", "to"="dataFromMem", "arrowtail"="none", "from"="ldData_0", "to_idx"="1", color="#155BB3", penwidth=2.8]
+  "mem_controller1" -> "table_end" ["dir"="both", "style"="dotted", "arrowhead"="normal", "from_idx"="1", "to"="table_end", "arrowtail"="none", "from"="memEnd", "to_idx"="1", color="#155BB3", penwidth=2.8]
+  "load0" -> "mem_controller1" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="0", "to"="ldAddr_0", "arrowtail"="none", "from"="addrOut", "to_idx"="2", color="#155BB3", penwidth=2.8]
+  "load0" -> "out0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="1", "to"="out0", "arrowtail"="none", "from"="dataOut", "to_idx"="0", color="#155BB3", penwidth=2.8]
+  subgraph cluster0 {
+    graph ["label"="BB 0"]
+    "fork0" ["style"="filled", "fillcolor"="lavender", "shape"="box", "label"="fork0", "mlir_op"="handshake.fork"]
+    "trunci0" ["style"="filled", "fillcolor"="moccasin", "shape"="oval", "label"="trunci0", "mlir_op"="handshake.trunci"]
+    "constant1" ["style"="filled", "fillcolor"="plum", "shape"="oval", "label"="constant1", "mlir_op"="handshake.constant"]
+    "source0" ["style"="filled", "fillcolor"="gainsboro", "shape"="box", "label"="source0", "mlir_op"="handshake.source"]
+    "andi0" ["style"="filled", "fillcolor"="moccasin", "shape"="oval", "label"="andi0", "mlir_op"="handshake.andi"]
+    "load0" ["style"="filled", "fillcolor"="coral", "shape"="box", "label"="load0", "mlir_op"="handshake.load", color="#C22724", penwidth=3.0]
+    "trunci0" -> "andi0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="0", "to"="lhs", "arrowtail"="none", "from"="outs", "to_idx"="0", color="#155BB3", penwidth=2.8]
+    "constant1" -> "andi0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="0", "to"="rhs", "arrowtail"="none", "from"="outs", "to_idx"="1"]
+    "source0" -> "constant1" ["dir"="both", "style"="dotted", "arrowhead"="normal", "from_idx"="0", "to"="ctrl", "arrowtail"="none", "from"="outs", "to_idx"="0"]
+    "andi0" -> "load0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="0", "to"="addrIn", "arrowtail"="none", "from"="result", "to_idx"="0", color="#155BB3", penwidth=2.8]
+  }
+}
