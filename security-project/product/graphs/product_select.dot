@@ -1,0 +1,38 @@
+Digraph G {
+  splines=spline
+  compound=true
+  "key" ["style"="solid", "shape"="diamond", "label"="key", "mlir_op"="handshake.func", color="#155BB3", penwidth=2.8]
+  "value" ["style"="solid", "shape"="diamond", "label"="value", "mlir_op"="handshake.func"]
+  "factor" ["style"="solid", "shape"="diamond", "label"="factor", "mlir_op"="handshake.func"]
+  "start" ["style"="dotted", "shape"="diamond", "label"="start", "mlir_op"="handshake.func"]
+  "out0" ["style"="solid", "shape"="diamond", "label"="out0", "mlir_op"="handshake.func", color="#C22724", penwidth=3.0]
+  "end" ["style"="dotted", "shape"="diamond", "label"="end", "mlir_op"="handshake.func"]
+  "key" -> "trunci0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="0", "to"="ins", "arrowtail"="none", "from"="key", "to_idx"="0", color="#155BB3", penwidth=2.8]
+  "value" -> "fork0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="1", "to"="ins", "arrowtail"="none", "from"="value", "to_idx"="0"]
+  "factor" -> "muli0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="2", "to"="rhs", "arrowtail"="none", "from"="factor", "to_idx"="1"]
+  "start" -> "end" ["dir"="both", "style"="dotted", "arrowhead"="normal", "from_idx"="3", "to"="end", "arrowtail"="none", "from"="start", "to_idx"="1"]
+  "select0" -> "out0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="0", "to"="out0", "arrowtail"="none", "from"="result", "to_idx"="0", color="#155BB3", penwidth=2.8]
+  subgraph cluster0 {
+    graph ["label"="BB 0"]
+    "fork0" ["style"="filled", "fillcolor"="lavender", "shape"="box", "label"="fork0", "mlir_op"="handshake.fork"]
+    "trunci0" ["style"="filled", "fillcolor"="moccasin", "shape"="oval", "label"="trunci0", "mlir_op"="handshake.trunci"]
+    "constant2" ["style"="filled", "fillcolor"="plum", "shape"="oval", "label"="constant2", "mlir_op"="handshake.constant"]
+    "source0" ["style"="filled", "fillcolor"="gainsboro", "shape"="box", "label"="source0", "mlir_op"="handshake.source"]
+    "source1" ["style"="filled", "fillcolor"="gainsboro", "shape"="box", "label"="source1", "mlir_op"="handshake.source"]
+    "andi0" ["style"="filled", "fillcolor"="moccasin", "shape"="oval", "label"="andi0", "mlir_op"="handshake.andi"]
+    "constant3" ["style"="filled", "fillcolor"="plum", "shape"="oval", "label"="constant3", "mlir_op"="handshake.constant"]
+    "cmpi0" ["style"="filled", "fillcolor"="moccasin", "shape"="oval", "label"="cmpi0", "mlir_op"="handshake.cmpicmpi0"]
+    "muli0" ["style"="filled", "fillcolor"="moccasin", "shape"="oval", "label"="muli0", "mlir_op"="handshake.muli"]
+    "select0" ["style"="filled", "fillcolor"="moccasin", "shape"="oval", "label"="select0", "mlir_op"="handshake.select", color="#C22724", penwidth=3.0]
+    "fork0" -> "select0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="0", "to"="trueValue", "arrowtail"="none", "from"="outs_0", "to_idx"="1"]
+    "fork0" -> "muli0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="1", "to"="lhs", "arrowtail"="none", "from"="outs_1", "to_idx"="0"]
+    "trunci0" -> "andi0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="0", "to"="lhs", "arrowtail"="none", "from"="outs", "to_idx"="0", color="#155BB3", penwidth=2.8]
+    "constant2" -> "andi0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="0", "to"="rhs", "arrowtail"="none", "from"="outs", "to_idx"="1"]
+    "source0" -> "constant2" ["dir"="both", "style"="dotted", "arrowhead"="normal", "from_idx"="0", "to"="ctrl", "arrowtail"="none", "from"="outs", "to_idx"="0"]
+    "source1" -> "constant3" ["dir"="both", "style"="dotted", "arrowhead"="normal", "from_idx"="0", "to"="ctrl", "arrowtail"="none", "from"="outs", "to_idx"="0"]
+    "andi0" -> "cmpi0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="0", "to"="lhs", "arrowtail"="none", "from"="result", "to_idx"="0", color="#155BB3", penwidth=2.8]
+    "constant3" -> "cmpi0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="0", "to"="rhs", "arrowtail"="none", "from"="outs", "to_idx"="1"]
+    "cmpi0" -> "select0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="0", "to"="condition", "arrowtail"="none", "from"="result", "to_idx"="0", color="#155BB3", penwidth=2.8]
+    "muli0" -> "select0" ["dir"="both", "style"="solid", "arrowhead"="normal", "from_idx"="0", "to"="falseValue", "arrowtail"="none", "from"="result", "to_idx"="2"]
+  }
+}
